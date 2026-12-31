@@ -1,6 +1,8 @@
 /// Профили подписки и четыре группы локаций в порядке, который закреплён регламентом сервиса.
 library;
 
+import 'outbounds.dart';
+
 enum LocationGroup {
   auto('🇪🇺', '⚡️ Авто'),
   russia('🇷🇺', 'Россия ⚡️'),
@@ -48,7 +50,7 @@ class ServerProfile {
   String get title => tag.replaceFirst(RegExp(r'^[\u{1F1E6}-\u{1F1FF}]{2}\s*(?:⚡\uFE0F?\s*)?', unicode: true), '');
 }
 
-/// Набор маршрутов подписки. [outbounds] передаются ядру без изменений, поэтому новые поля сервера не теряются.
+/// Набор маршрутов подписки. В [outbounds] лежат только известные приложению узлы и поля, см. `outbounds.dart`.
 class ProfileSet {
   ProfileSet._(this.outbounds, this.mainTag, this.profiles);
 
@@ -62,16 +64,17 @@ class ProfileSet {
 
   /// `null`, если в наборе нет ни одного пригодного профиля.
   static ProfileSet? fromOutbounds(List<Object?> source, {String? finalTag}) {
-    final outbounds = <Map<String, Object?>>[];
-    final byTag = <String, Map<String, Object?>>{};
+    final given = <Map<String, Object?>>[];
+    final tags = <String>{};
     for (final item in source) {
       if (item is! Map) return null;
       final outbound = item.cast<String, Object?>();
       final tag = outbound['tag'];
-      if (tag is! String || tag.isEmpty || outbound['type'] is! String || byTag.containsKey(tag)) return null;
-      outbounds.add(outbound);
-      byTag[tag] = outbound;
+      if (tag is! String || tag.isEmpty || outbound['type'] is! String || !tags.add(tag)) return null;
+      given.add(outbound);
     }
+    final outbounds = knownOutbounds(given);
+    final byTag = {for (final outbound in outbounds) outbound['tag']! as String: outbound};
     final selectors = outbounds.where((outbound) => outbound['type'] == 'selector');
     if (selectors.isEmpty) return null;
     final main = byTag[finalTag]?['type'] == 'selector' ? byTag[finalTag]! : selectors.first;

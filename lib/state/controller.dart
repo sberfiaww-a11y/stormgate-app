@@ -56,6 +56,7 @@ enum NoticeCode {
   upToDate,
   updateFailed,
   exportFailed,
+  replaceFailed,
 }
 
 class Notice {
@@ -120,6 +121,9 @@ class AppController extends ChangeNotifier {
 
   /// Номер попытки соединения. Ответ, который пришёл после отмены, узнаётся по устаревшему номеру.
   int _run = 0;
+
+  /// Обновление, которое уже идёт, и вход, для которого оно началось.
+  (Session, Future<bool>)? _asking;
 
   bool booted = false;
   bool refreshing = false;
@@ -248,7 +252,7 @@ class AppController extends ChangeNotifier {
     _changed();
   }
 
-  /// `null`: вход выполнен.
+  /// `null`: вход выполнен. Прежний аккаунт остаётся на месте, пока сервер не принял новый код.
   Future<LoginFailure?> login(String code) async {
     final device = _device;
     offeredCode = null;
@@ -266,6 +270,7 @@ class AppController extends ChangeNotifier {
       journal.add('Вход: ${failure.error.name}');
       return failure;
     }
+    if (signedIn) await signOut(quiet: true);
     journal.add('Вход выполнен');
     _session = session;
     _profiles = null;
@@ -278,10 +283,11 @@ class AppController extends ChangeNotifier {
 
   Future<LoginFailure?> replaceAccount() async {
     final code = replacementCode;
-    replacementCode = null;
+    dropReplacement();
     if (code == null) return null;
-    await signOut(quiet: true);
-    return login(code);
+    final failure = await login(code);
+    if (failure != null) _tell(NoticeCode.replaceFailed, bad: true);
+    return failure;
   }
 
   Future<void> signOut({bool quiet = false}) async {
@@ -307,9 +313,25 @@ class AppController extends ChangeNotifier {
   }
 
   // ---------------- подписка ----------------
+  /// Одновременные просьбы ждут одного ответа. Ответ для прежнего входа новому не подходит, после него спрашиваем снова.
   Future<bool> refresh({bool quiet = false}) async {
+    if (_asking case (final asked, final answer)?) {
+      final same = identical(asked, _session);
+      final done = await answer;
+      if (same) return done;
+    }
     final session = _session, device = _device;
     if (session == null || device == null || refreshing) return false;
+    final answer = _refresh(session, device, quiet: quiet);
+    _asking = (session, answer);
+    try {
+      return await answer;
+    } finally {
+      if (identical(_asking?.$2, answer)) _asking = null;
+    }
+  }
+
+  Future<bool> _refresh(Session session, DeviceInfo device, {required bool quiet}) async {
     refreshing = true;
     _changed();
     try {
@@ -585,21 +607,28 @@ class AppController extends ChangeNotifier {
     measuring = true;
     pings.value = {for (final profile in profiles.profiles) profile.tag: Ping.measuring};
     _changed();
-    final core = link == LinkState.on ? _core : null;
+    CoreControl? through() => link == LinkState.on ? _core : null;
+    final core = through();
+    // Подписка обновилась или соединение включили либо выключили: начатый замер уже ни о чём не говорит.
+    bool stale() => _gone || !identical(profiles, _profiles) || !identical(core, through());
     final queue = [...profiles.profiles];
     Future<void> worker() async {
-      while (queue.isNotEmpty && identical(profiles, _profiles)) {
+      while (queue.isNotEmpty && !stale()) {
         final profile = queue.removeAt(0);
         final delay = core == null ? await _reach(profile) : await core.delay(profile.tag);
-        if (!identical(profiles, _profiles) || _gone) return;
+        if (stale()) return;
         pings.value = {...pings.value, profile.tag: delay == null ? Ping.silent : Ping(PingState.reached, delay)};
         _changed();
       }
     }
 
-    await Future.wait([worker(), worker(), worker()]);
-    measuring = false;
-    _changed();
+    try {
+      await Future.wait([worker(), worker(), worker()]);
+    } finally {
+      measuring = false;
+      _changed();
+    }
+    if (stale() && !_gone) await measure();
   }
 
   /// Лучший из адресов профиля. Первая попытка включает поиск имени, поэтому считаем по двум.

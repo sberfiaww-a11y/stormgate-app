@@ -4,7 +4,7 @@ foreach(FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_PROFILE CMAKE_CXX_FLAGS_RELE
   string(REPLACE "/MD" "/MT" ${FLAGS} "${${FLAGS}}")
 endforeach()
 
-add_executable(StormGateCore WIN32 "main.cpp" "proxy.cpp" "CoreHost.rc" "core_host.manifest")
+add_executable(StormGateCore WIN32 "main.cpp" "config_check.cpp" "proxy.cpp" "CoreHost.rc" "core_host.manifest")
 target_compile_features(StormGateCore PUBLIC cxx_std_17)
 target_compile_options(StormGateCore PRIVATE /W4 /WX /EHsc /utf-8)
 target_compile_definitions(StormGateCore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)

@@ -66,6 +66,37 @@ void main() {
     expect(profiles.of(LocationGroup.finland).single.tag, fullSet[4]);
   });
 
+  test('незнакомые узлы и поля пропускаются, остальное работает как прежде', () {
+    final json = jsonDecode(reply('subscription_full').body) as Map<String, dynamic>;
+    final outbounds = (json['outbounds'] as List).cast<Map<String, dynamic>>();
+    final before = jsonDecode(jsonEncode(outbounds));
+    for (final outbound in outbounds) {
+      outbound['new_field'] = 'x';
+      if (outbound['tls'] case final Map<String, dynamic> tls) tls['new_field'] = {'inner': 1};
+    }
+    final main = outbounds.firstWhere((outbound) => outbound['type'] == 'selector');
+    (main['outbounds'] as List).insertAll(0, ['Новый вид', 'Через новый вид', 'Новый транспорт', 'Порт вне границ', 'Пустая группа']);
+    final node = {'server': 'new.test', 'server_port': 443, 'uuid': 'x'};
+    json['outbounds'] = [
+      ...outbounds,
+      {'type': 'new_kind', 'tag': 'Новый вид', ...node},
+      {'type': 'vless', 'tag': 'Через новый вид', ...node, 'detour': 'Новый вид'},
+      {'type': 'vless', 'tag': 'Новый транспорт', ...node, 'transport': {'type': 'new_transport'}},
+      {'type': 'vless', 'tag': 'Порт вне границ', ...node, 'server_port': 70000},
+      {'type': 'urltest', 'tag': 'Пустая группа', 'outbounds': ['Новый вид']},
+    ];
+    final profiles = parseSubscription(jsonEncode(json)).profiles!;
+    expect(profiles.profiles.map((profile) => profile.tag), fullSet);
+    expect(jsonDecode(jsonEncode(profiles.outbounds)), before);
+  });
+
+  test('повреждённое известное поле убирает только свой узел', () {
+    final json = jsonDecode(reply('subscription_full').body) as Map<String, dynamic>;
+    final outbounds = (json['outbounds'] as List).cast<Map<String, dynamic>>();
+    outbounds.firstWhere((outbound) => outbound['tag'] == fullSet[2])['tls'] = 'x';
+    expect(parseSubscription(jsonEncode(json)).profiles!.profiles.map((profile) => profile.tag), [...fullSet]..remove(fullSet[2]));
+  });
+
   test('ответ о закрытом доступе не превращается в профили', () {
     for (final (name, state, words) in [
       ('subscription_expired', AccessState.expired, 'истекла'),
@@ -164,6 +195,9 @@ void main() {
     expect(account.daysLeft(day.add(const Duration(days: 9))), 0);
     for (final broken in [null, 'текст', <String, Object?>{}, {'subscription_url': 'http://a.test/x', 'account': account.toJson()}]) {
       expect(Session.parse(broken), isNull);
+    }
+    for (final expires in [-1, 8640000000001, 1 << 62]) {
+      expect(Account.parse({...account.toJson(), 'expires_at': expires}), isNull, reason: '$expires');
     }
     expect(Account.fromHeader('@@@'), isNull);
     expect(Account.fromHeader(base64.encode(utf8.encode('{"state":"new"}'))), isNull);

@@ -27,7 +27,7 @@ HttpReply reply(String name) {
   );
 }
 
-/// Сервер: очередь готовых ответов по пути. Последний ответ повторяется.
+/// Сервер: очередь готовых ответов по пути. Последний ответ повторяется. `Completer` отвечает, когда разрешит тест.
 class FakeServer {
   final Map<String, List<Object>> answers = {};
   final List<HttpAsk> asked = [];
@@ -40,6 +40,7 @@ class FakeServer {
     if (queue == null) throw const NetworkFailure();
     final next = queue.length > 1 ? queue.removeAt(0) : queue.first;
     if (next is Exception) throw next;
+    if (next is Completer<HttpReply>) return next.future;
     return next as HttpReply;
   }
 }
@@ -75,8 +76,14 @@ class FakeCore implements CoreControl {
   bool knowsProfile = true;
   bool closed = false;
 
+  /// Держит ответы о задержке, пока тест не разрешит продолжить.
+  Completer<void>? hold;
+
   @override
-  Future<bool> ready() async => true;
+  Future<bool> ready() async {
+    closed = false; // одно и то же ядро служит и следующему соединению
+    return true;
+  }
 
   @override
   Future<bool> select(String group, String tag) async {
@@ -85,7 +92,11 @@ class FakeCore implements CoreControl {
   }
 
   @override
-  Future<int?> delay(String tag) async => delays.containsKey(tag) ? delays[tag] : fallbackDelay;
+  Future<int?> delay(String tag) async {
+    await hold?.future;
+    if (closed) return null;
+    return delays.containsKey(tag) ? delays[tag] : fallbackDelay;
+  }
 
   @override
   Stream<Traffic> traffic() => speed.stream;
@@ -114,6 +125,9 @@ class FakeEngine implements VpnEngine {
 
   /// Держит запуск, пока тест не разрешит продолжить: так видно состояние «Подключение».
   Completer<void>? hold;
+
+  /// То же для замера без соединения.
+  Completer<void>? holdReach;
 
   /// Чем закончится следующий запуск. Пустая очередь: соединение установлено.
   final List<EngineFailure> failures = [];
@@ -168,7 +182,10 @@ class FakeEngine implements VpnEngine {
   Future<void> describe({required String title, required Map<String, String> labels}) async => described = {'title': title, ...labels};
 
   @override
-  Future<int?> reach(Endpoint endpoint, Duration within) async => reachable.containsKey(endpoint) ? reachable[endpoint] : 40;
+  Future<int?> reach(Endpoint endpoint, Duration within) async {
+    await holdReach?.future;
+    return reachable.containsKey(endpoint) ? reachable[endpoint] : 40;
+  }
 
   @override
   Future<void> open(String url) async => opened.add(url);

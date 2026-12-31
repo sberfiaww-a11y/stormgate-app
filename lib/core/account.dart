@@ -40,11 +40,15 @@ class Account {
   /// 0: число устройств не ограничено.
   final int deviceLimit;
 
+  /// Последняя секунда, которую хранит `DateTime`. Число больше неё означает повреждённый ответ.
+  static const int _lastMoment = 8640000000000;
+
   static Account? parse(Object? json) {
     if (json is! Map) return null;
     final state = AccessState.parse(json['state']);
     final expires = json['expires_at'], devices = json['devices'], limit = json['device_limit'];
     if (state == null || expires is! int || devices is! int || limit is! int) return null;
+    if (expires < 0 || expires > _lastMoment) return null;
     return Account(
       state: state,
       name: '${json['name'] ?? ''}',

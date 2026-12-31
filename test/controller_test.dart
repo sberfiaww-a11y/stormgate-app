@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,59 @@ void main() {
     expect(bench.controller.signedIn, isTrue);
     expect(bench.engine.forgotten, isTrue);
     bench.controller.dispose();
+  });
+
+  test('негодный новый код не выводит из прежнего аккаунта', () async {
+    final bench = Bench();
+    await bench.boot();
+    final controller = bench.controller;
+    bench.server.on('/api/app/exchange', [const HttpReply(401, '{"reason":"invalid_code"}')]);
+    bench.engine.openLink('stormgate://auth?code=C7K9M2');
+    await Bench.calm();
+    expect((await controller.replaceAccount())!.error, LoginError.invalidCode);
+    expect((controller.signedIn, controller.profiles?.profiles.length, controller.replacementCode), (true, 8, null));
+    expect(bench.engine.forgotten, isFalse);
+    expect(bench.vault.values.keys, {'session', 'profiles'});
+    expect(controller.notice.value!.code, NoticeCode.replaceFailed);
+    controller.dispose();
+  });
+
+  test('подключение дожидается обновления, которое уже идёт', () async {
+    final bench = Bench(signedIn: false);
+    await bench.boot();
+    final controller = bench.controller, answer = Completer<HttpReply>();
+    bench.server.on('/fixture-token-1', [answer]);
+    final entering = controller.login('A7K9M2');
+    await Bench.calm();
+    final connecting = controller.connect();
+    await Bench.calm();
+    expect((controller.link, controller.notice.value), (LinkState.connecting, null));
+    answer.complete(reply('subscription_full'));
+    await entering;
+    await connecting;
+    await Bench.calm();
+    expect((controller.link, bench.engine.started.length), (LinkState.on, 1));
+    expect(bench.server.asked.where((ask) => ask.uri.path == '/fixture-token-1'), hasLength(1));
+    controller.dispose();
+  });
+
+  test('ответ для прежнего входа не остаётся единственным для нового', () async {
+    final bench = Bench();
+    await bench.boot();
+    final controller = bench.controller, late = Completer<HttpReply>();
+    bench.server.on('/fixture-token-1', [late]);
+    final before = controller.refresh(quiet: true);
+    final entered = (fixture('exchange_ok')['body']! as Map).cast<String, Object?>();
+    bench.server
+      ..on('/api/app/exchange', [HttpReply(200, jsonEncode({...entered, 'subscription_url': 'https://sub.stormgate.test/fixture-token-2'}))])
+      ..on('/fixture-token-2', [reply('subscription_partial')]);
+    final entering = controller.login('C7K9M2');
+    await Bench.calm();
+    late.complete(reply('subscription_full'));
+    expect(await before, isFalse);
+    expect(await entering, isNull);
+    expect((controller.session!.subscriptionUrl.path, controller.profiles!.profiles.length), ('/fixture-token-2', 5));
+    controller.dispose();
   });
 
   test('соединение проходит все состояния, скорость и таймер берутся из ядра и службы', () async {
@@ -212,6 +266,33 @@ void main() {
         [GroupState.online, GroupState.online, GroupState.offline, GroupState.online]);
     expect(controller.pingOf(controller.profiles!.of(LocationGroup.finland).first).milliseconds, 31);
     expect(controller.pingOf(controller.profiles!.of(LocationGroup.auto).first).milliseconds, 31, reason: 'автовыбор берёт лучший');
+    controller.dispose();
+  });
+
+  test('замер, начатый до обновления или отключения, не оставляет ложных статусов', () async {
+    final bench = Bench();
+    await bench.boot();
+    final controller = bench.controller;
+    Set<GroupState> states() => {for (final group in LocationGroup.values) controller.stateOf(group)};
+
+    bench.engine.holdReach = Completer<void>();
+    var measuring = controller.measure();
+    await controller.refresh(quiet: true);
+    expect(states(), {GroupState.checking});
+    bench.engine.holdReach!.complete();
+    await measuring;
+    expect(states(), {GroupState.online});
+    expect(controller.measuring, isFalse);
+
+    await controller.connect();
+    await Bench.calm();
+    bench.core.hold = Completer<void>();
+    measuring = controller.measure();
+    await Bench.calm();
+    await controller.disconnect();
+    bench.core.hold!.complete();
+    await measuring;
+    expect(states(), {GroupState.online}, reason: 'закрытое ядро не отвечает, но узлы от этого не стали недоступны');
     controller.dispose();
   });
 

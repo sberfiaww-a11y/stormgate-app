@@ -18,7 +18,6 @@
 #include <shellapi.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <iterator>
 #include <mutex>
@@ -27,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "config_check.h"
 #include "proxy.h"
 #include "shared/digest.h"
 
@@ -77,6 +77,7 @@ struct Options {
   bool tun = false;
   bool lan = false;
   bool restore = false;
+  bool check = false;
   std::string token;
 };
 
@@ -109,6 +110,7 @@ Options ReadOptions() {
     if (name == L"--mode") options.tun = value == L"tun";
     if (name == L"--lan") options.lan = value == L"1";
     if (name == L"--restore-proxy") options.restore = true;
+    if (name == L"--check") options.check = true;
   }
   ::LocalFree(items);
   return options;
@@ -395,45 +397,14 @@ void Run(const Options& options, const std::wstring& path, const std::string& co
   }
 }
 
-// Проверяет, что повышенному ядру не переданы ключи записи файлов или загрузки внешнего интерфейса.
-bool SafeConfig(const std::string& config) {
-  if (config.empty() || config.find('\0') != std::string::npos) return false;
-  auto trim_space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-  size_t first = 0, last = config.size();
-  while (first < last && trim_space(config[first])) ++first;
-  while (last > first && trim_space(config[last - 1])) --last;
-  if (last - first < 2 || config[first] != '{' || config[last - 1] != '}') return false;
-
-  static const std::string kForbidden[] = {
-      "output", "cache_file", "external_ui", "external_ui_download_url", "store_rdrc", "store_fakeip",
-  };
-  for (size_t i = first; i < last; ++i) {
-    if (config[i] != '"') continue;
-    std::string token;
-    bool has_unicode_escape = false;
-    ++i;
-    while (i < last && config[i] != '"') {
-      if (config[i] == '\\') {
-        if (i + 1 >= last) return false;
-        if (config[i + 1] == 'u' || config[i + 1] == 'U') has_unicode_escape = true;
-        token.push_back(config[i + 1]);
-        i += 2;
-      } else {
-        token.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(config[i]))));
-        ++i;
-      }
-    }
-    if (i >= last) return false;
-    size_t after = i + 1;
-    while (after < last && trim_space(config[after])) ++after;
-    if (after < last && config[after] == ':') {
-      if (has_unicode_escape) return false;
-      for (const std::string& bad : kForbidden) {
-        if (token == bad) return false;
-      }
-    }
-  }
-  return true;
+// Проверка формы без запуска ядра, для сборки: конфигурация приходит через стандартный ввод, ответ в коде завершения.
+int Check() {
+  std::string config;
+  char buffer[4096];
+  DWORD got = 0;
+  const HANDLE input = ::GetStdHandle(STD_INPUT_HANDLE);
+  while (config.size() <= kConfigLimit && ::ReadFile(input, buffer, sizeof(buffer), &got, nullptr) && got > 0) config.append(buffer, got);
+  return config.size() <= kConfigLimit && SafeConfig(config) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 int Serve(const Options& options) {
@@ -480,6 +451,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, wchar_t*, int) {
     RestoreProxy();
     return EXIT_SUCCESS;
   }
+  if (options.check) return Check();
   if (options.port == 0 || options.control == 0 || options.token.size() < 32 || (!options.tun && options.proxy == 0)) return EXIT_FAILURE;
   // По этому имени установщик узнаёт, что файлы ещё заняты. Windows освободит его вместе с процессом.
   const Handle presence(::CreateMutexW(nullptr, FALSE, L"Local\\StormGate.Core"));

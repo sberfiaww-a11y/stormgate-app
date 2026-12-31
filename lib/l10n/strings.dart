@@ -223,6 +223,7 @@ class Strings {
       NoticeCode.upToDate: 'Установлена последняя версия',
       NoticeCode.updateFailed: 'Не удалось проверить обновления',
       NoticeCode.exportFailed: 'Не удалось сохранить журнал',
+      NoticeCode.replaceFailed: 'Войти с новым кодом не удалось. Прежний вход сохранён.',
     },
   );
 
@@ -338,6 +339,7 @@ class Strings {
       NoticeCode.upToDate: 'You have the latest version',
       NoticeCode.updateFailed: 'Could not check for updates',
       NoticeCode.exportFailed: 'Could not save the log',
+      NoticeCode.replaceFailed: 'Could not sign in with the new code. The previous sign-in is kept.',
     },
   );
 }

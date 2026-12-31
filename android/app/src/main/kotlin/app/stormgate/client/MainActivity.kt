@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val background = Executors.newFixedThreadPool(8)
     private var permission: MethodChannel.Result? = null
     private var events: EventChannel.EventSink? = null
+    private val relay: (Map<String, Any?>) -> Unit = { events?.success(it) }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -34,21 +35,26 @@ class MainActivity : FlutterActivity() {
         EventChannel(messenger, "stormgate/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
                 events = sink
-                Tunnel.listener = { events?.success(it) }
+                Tunnel.listener = relay
             }
 
             override fun onCancel(arguments: Any?) {
                 events = null
-                Tunnel.listener = null
+                leave()
             }
         })
     }
 
     override fun onDestroy() {
         events = null
-        Tunnel.listener = null
+        leave()
         background.shutdown()
         super.onDestroy()
+    }
+
+    /** Новый экран может открыться раньше, чем система закроет прежний: его подписку не снимаем. */
+    private fun leave() {
+        if (Tunnel.listener === relay) Tunnel.listener = null
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -57,9 +63,14 @@ class MainActivity : FlutterActivity() {
         takeLink()?.let { events?.success(mapOf("type" to "link", "url" to it)) }
     }
 
-    /** Ссылка отдаётся один раз: после поворота экрана или возврата тот же код не должен сработать снова. */
+    /**
+     * Ссылка отдаётся один раз: после поворота экрана или возврата тот же код не должен сработать снова. Из списка недавних
+     * система открывает приложение с тем же намерением, поэтому такой запуск ссылкой не считается.
+     */
     private fun takeLink(): String? {
-        val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        val link = intent?.takeIf {
+            it.action == Intent.ACTION_VIEW && (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        }?.dataString
         intent?.data = null
         return link
     }

@@ -123,8 +123,9 @@ void RestoreProxy() {
   const std::wstring ours = ReadText(HKEY_CURRENT_USER, kSaved, L"Ours");
   if (ours.empty()) return;
   ProxySettings now;
+  if (!Query(&now)) return;  // система не ответила: запись остаётся, иначе вернуть прежний прокси было бы нечем
   // Человек мог сам сменить прокси, пока приложение работало. Его выбор не трогаем.
-  if (Query(&now) && now.server == ours) {
+  if (now.server == ours) {
     ProxySettings before;
     DWORD size = sizeof(DWORD);
     if (::RegGetValueW(HKEY_CURRENT_USER, kSaved, L"Flags", RRF_RT_REG_DWORD, nullptr, &before.flags, &size) != ERROR_SUCCESS) {

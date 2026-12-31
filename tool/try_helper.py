@@ -93,7 +93,47 @@ class Session:
         self.link.close()
 
 
+def spoiled(config: dict) -> dict[str, str]:
+    """Отличия от того, что собирает приложение. Каждое помощник обязан отклонить."""
+    text = json.dumps(config, ensure_ascii=False)
+
+    def changed(edit) -> str:
+        copy = json.loads(text)
+        edit(copy)
+        return json.dumps(copy, ensure_ascii=False)
+
+    return {
+        "незнакомое поле": changed(lambda c: c["log"].update(output="stormgate.log")),
+        "незнакомый раздел": changed(lambda c: c.update(services=[])),
+        "узел незнакомого вида": changed(lambda c: c["outbounds"].append({"type": "other", "tag": "x"})),
+        "вид узла не строкой": changed(lambda c: c["outbounds"].append({"type": ["direct"], "tag": "x"})),
+        "прокси на всех адресах": changed(lambda c: c["inbounds"][0].update(listen="0.0.0.0")),
+        "управление на всех адресах": changed(lambda c: c["experimental"]["clash_api"].update(external_controller=":9090")),
+        "повтор поля": text.replace('"log": {', '"log": {"level": "warn", ', 1),
+        "экранированное имя": text.replace('"log"', '"\\u006cog"', 1),
+        "комментарий": text.replace("{", "{ /* */ ", 1),
+        "лишняя запятая": text[:-1] + ",}",
+        "данные после конца": text + "{}",
+        "глубокая вложенность": '{"log": ' + "[" * 40 + "]" * 40 + "}",
+        "обрыв": text[:-1],
+        "пустой ввод": "",
+    }
+
+
+def check_shape(helper: list[str], sample: Path) -> None:
+    def accepted(text: str) -> bool:
+        return subprocess.run([*helper, "--check"], input=text.encode(), timeout=15).returncode == 0
+
+    samples = sorted(sample.parent.glob("*-windows-*.json"))
+    expect(len(samples) > 1 and all(accepted(path.read_text("utf-8")) for path in samples), f"приняты все образцы приложения: {len(samples)}")
+    config = json.loads(sample.read_text("utf-8"))
+    for name, text in spoiled(config).items():
+        expect(text != json.dumps(config, ensure_ascii=False) and not accepted(text), f"отклонено: {name}")
+
+
 def main(helper: list[str], sample: Path) -> None:
+    print("Форма конфигурации")
+    check_shape(helper, sample)
     config = json.loads(sample.read_text("utf-8"))
     before = proxy_state()
 

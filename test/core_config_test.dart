@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stormgate/core/core_config.dart';
+import 'package:stormgate/core/outbounds.dart';
 import 'package:stormgate/core/profiles.dart';
 import 'package:stormgate/core/subscription.dart';
 
@@ -86,6 +88,31 @@ void main() {
   test('управление ядром закрыто ключом и доступно только на этом устройстве', () {
     final api = ((build()['experimental'] as Map)['clash_api'] as Map);
     expect(api, {'external_controller': '127.0.0.1:41000', 'secret': 'ключ-этого-запуска'});
+  });
+
+  test('помощник Windows знает ровно те поля и виды узлов, которые пишет приложение', () {
+    final source = File('windows/core_host/config_check.cpp').readAsStringSync();
+    Set<String> listed(String name) {
+      final body = RegExp('$name\\[\\] = \\{(.*?)\\};', dotAll: true).firstMatch(source)![1]!;
+      return {for (final match in RegExp('"([a-z_0-9]+)"').allMatches(body)) match[1]!};
+    }
+
+    final names = {...outboundFieldNames()}, types = <String>{};
+    void visit(Object? node) {
+      if (node is List) node.forEach(visit);
+      if (node is! Map) return;
+      for (final MapEntry(:key, :value) in node.entries) {
+        names.add('$key');
+        if (key == 'type') types.add('$value');
+        visit(value);
+      }
+    }
+
+    for (final mode in TunnelMode.values) {
+      visit(build(mode: mode, system: CoreSystem.windows));
+    }
+    expect(listed('kNames'), names);
+    expect(listed('kTypes'), types);
   });
 
   test('образцы для проверки ядром не расходятся с построителем', () {

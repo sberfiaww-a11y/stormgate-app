@@ -20,8 +20,10 @@ AppPublisher=StormGate
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\StormGate
 DisableProgramGroupPage=yes
-; Программы лежат там, куда обычная программа писать не может: помощник получает права администратора.
+; Программы лежат там, куда обычная программа писать не может: помощник получает права администратора. Поэтому папку
+; не спрашиваем: на другом диске она была бы открыта для записи всем.
 PrivilegesRequired=admin
+DisableDirPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
