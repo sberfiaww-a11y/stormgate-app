@@ -61,16 +61,10 @@ Set<String> outboundFieldNames() {
 
 /// Узлы, с которыми приложение умеет работать. Ссылок на пропущенные узлы в наборе не остаётся.
 List<Map<String, Object?>> knownOutbounds(Iterable<Map<String, Object?>> source) {
-  var kept = <Map<String, Object?>>[
-    for (final outbound in source)
-      if (_accept(outbound) case final accepted?) accepted,
-  ];
+  var kept = <Map<String, Object?>>[for (final outbound in source) ?_accept(outbound)];
   while (true) {
     final tags = {for (final outbound in kept) outbound['tag']};
-    final linked = <Map<String, Object?>>[
-      for (final outbound in kept)
-        if (_link(outbound, tags) case final whole?) whole,
-    ];
+    final linked = <Map<String, Object?>>[for (final outbound in kept) ?_link(outbound, tags)];
     if (linked.length == kept.length) return linked;
     kept = linked; // узел выпал: на него могли ссылаться другие
   }
