@@ -132,7 +132,8 @@ class Link {
 
   bool Open(int port, const std::string& token) {
     // Ядро не должно унаследовать этот сокет: тогда разрыв связи с приложением остался бы незамеченным.
-    socket_ = ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    // WSA_FLAG_OVERLAPPED нужен для одновременных recv и send из разных потоков на одном сокете.
+    socket_ = ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (socket_ == INVALID_SOCKET) return false;
     sockaddr_in address = {};
     address.sin_family = AF_INET;
@@ -309,7 +310,7 @@ class Core {
 };
 
 bool Listening(int port) {
-  const SOCKET probe = ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+  const SOCKET probe = ::WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
   if (probe == INVALID_SOCKET) return false;
   sockaddr_in address = {};
   address.sin_family = AF_INET;
