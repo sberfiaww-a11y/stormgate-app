@@ -177,7 +177,9 @@ void main() {
       expect(arc.width, closeTo(20, 0.1));
       expect(arc.height, closeTo(20, 0.1));
       expect(svgPath('M1 1 5 1 5 5').getBounds().right, 5, reason: 'пары после M продолжают линию');
-      expect(() => svgPath('M1 1 S2 2 3 3'), throwsFormatException);
+      final smooth = svgPath('M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6').getBounds();
+      expect((smooth.left, smooth.right), (4, 20));
+      expect(() => svgPath('M1 1 X2 2'), throwsFormatException);
     });
 
     test('все иконки помещаются в своё поле', () {

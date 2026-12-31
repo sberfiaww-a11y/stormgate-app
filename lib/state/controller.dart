@@ -74,18 +74,16 @@ class AppController extends ChangeNotifier {
     required String apiBase,
     String manifest = '',
     this.systemLanguage = 'ru',
-    SettingsStore Function(String directory) settingsStore = FileSettingsStore.new,
+    this._settingsStore = FileSettingsStore.new,
     CoreControl Function(ControlPort control) core = CoreApi.new,
     DateTime Function() clock = DateTime.now,
-    Future<int> Function() port = freePort,
+    this._port = freePort,
     this.settle = const Duration(seconds: 3),
   })  : _auth = AuthApi(http, apiBase),
         _subscriptions = SubscriptionApi(http),
         _updates = UpdateApi(http, manifest),
-        _settingsStore = settingsStore,
         _coreFor = core,
         _clock = clock,
-        _port = port,
         journal = Journal(clock: clock);
 
   final VpnEngine engine;

@@ -196,10 +196,11 @@ class WindowsEngine implements VpnEngine {
   }
 
   Future<void> _release() async {
-    final host = _host, reading = _reading;
+    final host = _host;
+    final current = _reading;
     _host = null;
-    _reading = null;
-    await reading?.cancel();
+    await _reading?.cancel();
+    if (identical(_reading, current)) _reading = null;
     host?.close();
   }
 

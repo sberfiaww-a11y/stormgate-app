@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 class HttpAsk {
   const HttpAsk(this.uri, {this.method = 'GET', this.headers = const {}, this.body});

@@ -1,4 +1,3 @@
-import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 
 /// Цвета сайта и Mini App: «Арктическое стекло и обсидиан».

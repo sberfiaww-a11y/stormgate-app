@@ -127,6 +127,8 @@ void main() {
     }
 
     testWidgets('кнопка проводит через все состояния', (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       final bench = await open(tester);
       expect(find.text(ru.stateOff), findsOneWidget);
       final hold = bench.engine.hold = Completer<void>();
@@ -256,6 +258,8 @@ void main() {
 
   group('приложение целиком', () {
     testWidgets('вход, главный экран и выход с подтверждением', (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       tester.view
         ..physicalSize = const Size(1170, 5700)
         ..devicePixelRatio = 3;

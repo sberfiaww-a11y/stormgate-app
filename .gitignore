@@ -3,6 +3,8 @@
 .flutter-plugins-dependencies
 /build/
 /coverage/
+__pycache__/
+*.pyc
 *.iml
 .idea/
 .vscode/
