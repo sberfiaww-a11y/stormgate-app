@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "headers": {
+  "profile-title": "base64:U3Rvcm1HYXRlIOKaoSBb0JTQvtC8XQ==",
+  "announce": "base64:0JLQsNGI0LAg0L/QvtC00L/QuNGB0LrQsCDQuNGB0YLQtdC60LvQsC4g0J/RgNC+0LTQu9C40YLQtSDQsiDQsdC+0YLQtQ==",
+  "subscription-userinfo": "upload=0; download=0; total=0; expire=1700000000",
+  "profile-update-interval": "1",
+  "support-url": "https://t.me/fixture_support",
+  "x-stormgate-account": "eyJzdGF0ZSI6ICJleHBpcmVkIiwgIm5hbWUiOiAi0JTQvtC8IiwgImV4cGlyZXNfYXQiOiAxNzAwMDAwMDAwLCAidW5saW1pdGVkIjogZmFsc2UsICJ0YXJpZmYiOiAiMyDQvNC10YHRj9GG0LAiLCAiZGV2aWNlcyI6IDEsICJkZXZpY2VfbGltaXQiOiAzfQ==",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"outbounds\": [{\"type\": \"selector\", \"tag\": \"🚀 StormGate⚡\", \"outbounds\": [\"🚨 Ваша подписка истекла\", \"🚨 Продлите в боте\", \"🚨 Telegram: @fixture_gate_bot\"]}, {\"type\": \"vless\", \"tag\": \"🚨 Ваша подписка истекла\", \"server\": \"127.0.0.1\", \"server_port\": 1, \"uuid\": \"00000000-0000-0000-0000-000000000001\"}, {\"type\": \"vless\", \"tag\": \"🚨 Продлите в боте\", \"server\": \"127.0.0.1\", \"server_port\": 2, \"uuid\": \"00000000-0000-0000-0000-000000000002\"}, {\"type\": \"vless\", \"tag\": \"🚨 Telegram: @fixture_gate_bot\", \"server\": \"127.0.0.1\", \"server_port\": 3, \"uuid\": \"00000000-0000-0000-0000-000000000003\"}], \"route\": {\"final\": \"🚀 StormGate⚡\"}}"
+}

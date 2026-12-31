@@ -1,0 +1,20 @@
+{
+ "status": 200,
+ "body": {
+  "ok": true,
+  "subscription_url": "https://sub.stormgate.test/fixture-token-1",
+  "account": {
+   "state": "active",
+   "name": "Дом",
+   "expires_at": 4000000000,
+   "unlimited": false,
+   "tariff": "3 месяца",
+   "devices": 1,
+   "device_limit": 3
+  },
+  "links": {
+   "bot": "https://t.me/fixture_gate_bot",
+   "support": "https://t.me/fixture_support"
+  }
+ }
+}

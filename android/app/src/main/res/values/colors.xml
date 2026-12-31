@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="night">#FF05070C</color>
+    <color name="mark_field">#FF000000</color>
+    <color name="ice">#FF7DD3FC</color>
+</resources>

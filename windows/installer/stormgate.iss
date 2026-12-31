@@ -1,0 +1,131 @@
+﻿; Установщик StormGate для Windows. Собирается Inno Setup 6.7:
+;   ISCC /DAppVersion=1.0.0 windows\installer\stormgate.iss
+
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
+#ifndef Source
+  #define Source "..\..\build\windows\x64\runner\Release"
+#endif
+#ifndef Output
+  #define Output "..\..\dist"
+#endif
+
+[Setup]
+AppId={{7B1C6E52-3D0F-4C8A-9E47-5A2F61D8C0B3}
+AppName=StormGate
+AppVersion={#AppVersion}
+AppVerName=StormGate {#AppVersion}
+AppPublisher=StormGate
+VersionInfoVersion={#AppVersion}
+DefaultDirName={autopf}\StormGate
+DisableProgramGroupPage=yes
+; Программы лежат там, куда обычная программа писать не может: помощник получает права администратора.
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+WizardStyle=modern
+ShowLanguageDialog=auto
+SetupIconFile=..\runner\resources\app_icon.ico
+UninstallDisplayIcon={app}\StormGate.exe
+UninstallDisplayName=StormGate
+OutputDir={#Output}
+OutputBaseFilename=StormGate-windows-x64-setup
+Compression=lzma2/max
+SolidCompression=yes
+; Открытое приложение закрывает код ниже: оно успевает снять соединение и вернуть прокси.
+CloseApplications=no
+
+[Languages]
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+ru.StillOpen=StormGate ещё работает. Закройте его через значок рядом с часами и повторите.
+en.StillOpen=StormGate is still running. Quit it from the icon next to the clock and try again.
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[InstallDelete]
+; Файлы прошлой версии, которых нет в новой, не должны остаться.
+Type: filesandordirs; Name: "{app}\data"
+Type: filesandordirs; Name: "{app}\core"
+
+[Files]
+Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\StormGate"; Filename: "{app}\StormGate.exe"
+Name: "{autodesktop}\StormGate"; Filename: "{app}\StormGate.exe"; Tasks: desktopicon
+
+[Registry]
+; Ссылки stormgate:// из Telegram. При первом запуске приложение повторяет запись для своего пользователя.
+Root: HKLM; Subkey: "Software\Classes\stormgate"; ValueType: string; ValueData: "URL:StormGate"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\stormgate"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKLM; Subkey: "Software\Classes\stormgate\shell\open\command"; ValueType: string; ValueData: """{app}\StormGate.exe"" ""%1"""
+
+[Run]
+Filename: "{app}\StormGate.exe"; Description: "{cm:LaunchProgram,StormGate}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[Code]
+const
+  { WM_APP + 3, в приложении это App::kLeave. }
+  LeaveMessage = 32771;
+  { Имена, которые держат приложение и помощник, пока их файлы заняты. }
+  Presence = 'Local\StormGate.App,Local\StormGate.Core';
+
+function CloseApp: Boolean;
+var
+  Window: HWND;
+  Attempt: Integer;
+begin
+  Window := FindWindowByClassName('StormGateWindow');
+  if Window <> 0 then
+    PostMessage(Window, LeaveMessage, 0, 0);
+  for Attempt := 1 to 80 do
+  begin
+    if not CheckForMutexes(Presence) then
+      Break;
+    Sleep(250);
+  end;
+  Result := not CheckForMutexes(Presence);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not CloseApp then
+    Result := CustomMessage('StillOpen');
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := CloseApp;
+  if not Result then
+    MsgBox(CustomMessage('StillOpen'), mbError, MB_OK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ExitCode: Integer;
+  Section: String;
+begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  { Пока файлы на месте: прокси, оставшийся после сбоя, возвращает сам помощник. }
+  Exec(ExpandConstant('{app}\StormGateCore.exe'), '--restore-proxy', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  Section := 'Software\Microsoft\Windows\CurrentVersion\';
+  RegDeleteValue(HKCU, Section + 'Run', 'StormGate');
+  RegDeleteValue(HKCU, Section + 'RunOnce', 'StormGateProxy');
+  RegDeleteValue(HKCU, Section + 'Explorer\StartupApproved\Run', 'StormGate');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\stormgate');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\StormGate');
+  { Настройки и вход: после удаления программы на компьютере не остаётся ссылки подписки. }
+  DelTree(ExpandConstant('{localappdata}\StormGateApp'), True, True, True);
+  DelTree(ExpandConstant('{userappdata}\StormGate\StormGate'), True, True, True);
+  RemoveDir(ExpandConstant('{userappdata}\StormGate'));
+end;

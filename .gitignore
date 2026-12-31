@@ -1,0 +1,39 @@
+# Сборка и окружение
+.dart_tool/
+.flutter-plugins-dependencies
+/build/
+/coverage/
+*.iml
+.idea/
+.vscode/
+
+# Ядро собирается или скачивается сборкой и в репозиторий не попадает
+/android/app/libs/*.aar
+/windows/core/*.exe
+/windows/core/*.sha256
+
+# Android
+/android/.gradle/
+/android/local.properties
+/android/gradlew
+/android/gradlew.bat
+/android/gradle/wrapper/gradle-wrapper.jar
+/android/app/src/main/java/io/flutter/plugins/
+**/GeneratedPluginRegistrant.java
+
+# Windows
+/windows/flutter/ephemeral/
+/windows/flutter/generated_*
+
+# Ключи подписи и окружение: только в секретах GitHub Actions
+*.jks
+*.keystore
+*.pfx
+*.p12
+key.properties
+.env*
+
+# Выпуск
+/dist/
+*.apk
+*.aab

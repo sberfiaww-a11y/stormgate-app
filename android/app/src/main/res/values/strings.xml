@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Нужны, только пока экран приложения ни разу не открывали: дальше подписи передаёт он сам, на выбранном языке. -->
+<resources>
+    <string name="app_name" translatable="false">StormGate</string>
+    <string name="channel">Connection status</string>
+    <string name="on">Connected</string>
+    <string name="connecting">Connecting…</string>
+    <string name="disconnect">Disconnect</string>
+</resources>

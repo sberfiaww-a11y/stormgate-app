@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel">Состояние соединения</string>
+    <string name="on">Подключено</string>
+    <string name="connecting">Подключение…</string>
+    <string name="disconnect">Отключиться</string>
+</resources>

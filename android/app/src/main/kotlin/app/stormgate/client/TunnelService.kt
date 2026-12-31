@@ -1,0 +1,244 @@
+package app.stormgate.client
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.SystemProxyStatus
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * Туннель. Живёт отдельно от экрана: приложение можно закрыть, а соединение продолжит работать, пока видно уведомление.
+ *
+ * Всё, что касается ядра, выполняется в одном рабочем потоке по очереди. Поэтому запуск и остановка не пересекаются,
+ * а главный поток никогда не ждёт.
+ */
+class TunnelService : VpnService(), CommandServerHandler {
+    private lateinit var worker: ExecutorService
+    private lateinit var network: NetworkWatch
+    private lateinit var stored: SecretFile
+    private var core: CommandServer? = null
+    private var tunnel: ParcelFileDescriptor? = null
+
+    /** Во сне система почти не даёт сети. Ядро на это время замолкает, а после пробуждения обновляет соединения. */
+    private val idle = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val asleep = getSystemService(PowerManager::class.java).isDeviceIdleMode
+            worker.execute { core?.let { if (asleep) it.pause() else it.wake() } }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        worker = Executors.newSingleThreadExecutor { Thread(it, "stormgate-core") }
+        network = NetworkWatch(this)
+        stored = SecretFile(this, PLAN_FILE)
+        Tunnel.redraw = ::redraw
+        val asleep = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(idle, asleep, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(idle, asleep)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Система ждёт уведомление сразу, ещё до того, как станет ясно, есть ли что запускать.
+        enterForeground()
+        when (intent?.action) {
+            ACTION_STOP -> close(null)
+            ACTION_START -> open(Tunnel.plan)
+            // Постоянная VPN: систему просили держать туннель всегда.
+            SERVICE_INTERFACE -> open(null)
+            // Процесс завершила система. Восстанавливаем соединение, только если его не выключал сам клиент.
+            else -> if (wanted(this)) open(null) else close(null)
+        }
+        return START_STICKY
+    }
+
+    private fun open(given: Plan?) {
+        Tunnel.set(Phase.connecting, given)
+        worker.execute {
+            val plan = given ?: Plan.decode(stored.read())?.onPort(freePort())
+            if (plan == null) {
+                close(null)
+                return@execute
+            }
+            try {
+                if (prepare(this) != null) return@execute close("permission")
+                // Без сохранённой копии соединение работает, система лишь не сможет восстановить его сама.
+                if (given != null) runCatching { stored.write(given.encode()) }.onFailure { Tunnel.log("Хранилище: ${it.javaClass.simpleName}") }
+                Core.setup(this)
+                network.start()
+                val server = core ?: CommandServer(this, CorePlatform(this, network)).also { core = it }
+                try {
+                    server.startOrReloadService(plan.config, OverrideOptions())
+                } finally {
+                    Core.forgetConfig(this)
+                }
+                setWanted(this, true)
+                Tunnel.set(Phase.on, plan)
+            } catch (error: Exception) {
+                Tunnel.log("Ядро: ${error.message}")
+                close("coreFailed")
+            }
+        }
+    }
+
+    /** Закрывает туннель и службу. [failure] называет причину, если об этом не просил клиент. */
+    private fun close(failure: String?) {
+        if (failure == null) setWanted(this, false)
+        Tunnel.set(Phase.stopping)
+        worker.execute {
+            // Адаптер закрывается первым: трафик сразу возвращается в обычную сеть и не ждёт остановки ядра.
+            runCatching { tunnel?.close() }
+            tunnel = null
+            network.stop()
+            core?.let { running ->
+                runCatching { running.closeService() }.onFailure { Tunnel.log("Ядро: ${it.message}") }
+                runCatching { running.close() }
+            }
+            core = null
+            Tunnel.onMain {
+                Tunnel.set(Phase.off, failure = failure)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+    }
+
+    /** Другая программа включила свою VPN или клиент отозвал разрешение в настройках. */
+    override fun onRevoke() = close("revoked")
+
+    override fun onDestroy() {
+        unregisterReceiver(idle)
+        Tunnel.redraw = null
+        worker.execute {
+            // Обычно здесь уже пусто. Но если службу снимает сама система, адаптер не должен остаться открытым.
+            runCatching { tunnel?.close() }
+            runCatching { core?.close() }
+            network.release()
+        }
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    /** Новый адаптер открывается раньше, чем закрывается прежний: при смене настроек трафик не выходит наружу. */
+    fun adopt(next: ParcelFileDescriptor): Int {
+        val previous = tunnel
+        tunnel = next
+        runCatching { previous?.close() }
+        return next.fd
+    }
+
+    // ---------------- обращения ядра ----------------
+    override fun serviceStop() = close("coreFailed")
+    override fun serviceReload() = Unit
+    override fun getSystemProxyStatus() = SystemProxyStatus()
+    override fun setSystemProxyEnabled(enabled: Boolean) = Unit
+    override fun triggerNativeCrash() = Unit
+    override fun writeDebugMessage(message: String) = Tunnel.log(message)
+    override fun connectSSHAgent() = -1
+
+    // ---------------- уведомление ----------------
+    private fun enterForeground() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Повторное создание обновляет только название: оно меняется вместе с языком.
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, label("channel", R.string.channel), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
+            )
+        }
+        val notification = notification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION, notification)
+        }
+    }
+
+    private fun redraw() {
+        if (Tunnel.phase == Phase.on || Tunnel.phase == Phase.connecting) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+        }
+    }
+
+    private fun notification(): Notification {
+        val on = Tunnel.phase == Phase.on
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, TunnelService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        @Suppress("DEPRECATION") // каналов до Android 8 нет
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        return builder
+            .setSmallIcon(R.drawable.ic_mark)
+            .setColor(getColor(R.color.ice))
+            .setContentTitle(if (on) label("on", R.string.on) else label("connecting", R.string.connecting))
+            .setContentText(Tunnel.plan?.title.orEmpty())
+            .setContentIntent(screen())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(on)
+            .setUsesChronometer(on)
+            .setWhen(if (on) Tunnel.since else 0L)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(Notification.Action.Builder(null, label("disconnect", R.string.disconnect), stop).build())
+            .build()
+    }
+
+    private fun label(name: String, fallback: Int) = Tunnel.labels[name]?.takeIf { it.isNotEmpty() } ?: getString(fallback)
+
+    fun screen(): PendingIntent = PendingIntent.getActivity(
+        this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    companion object {
+        private const val ACTION_START = "app.stormgate.client.START"
+        private const val ACTION_STOP = "app.stormgate.client.STOP"
+        private const val CHANNEL = "tunnel"
+        private const val NOTIFICATION = 1
+        private const val PLAN_FILE = "plan.bin"
+        private const val STATE = "tunnel"
+        private const val WANTED = "wanted"
+
+        fun start(context: Context, plan: Plan) {
+            Tunnel.set(Phase.connecting, plan)
+            val intent = Intent(context, TunnelService::class.java).setAction(ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+        }
+
+        /** [done] вызывается, когда туннель действительно закрыт: до этого новое соединение начинать нельзя. */
+        fun stop(context: Context, done: () -> Unit) {
+            if (Tunnel.phase == Phase.off) return done()
+            Tunnel.whenOff(done)
+            context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun forget(context: Context) {
+            setWanted(context, false)
+            SecretFile(context, PLAN_FILE).delete()
+        }
+
+        private fun state(context: Context) = context.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+        private fun wanted(context: Context) = state(context).getBoolean(WANTED, false)
+        private fun setWanted(context: Context, value: Boolean) = state(context).edit().putBoolean(WANTED, value).apply()
+
+        private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    }
+}

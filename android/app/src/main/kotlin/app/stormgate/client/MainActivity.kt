@@ -1,0 +1,188 @@
+package app.stormgate.client
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.provider.Settings
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** Экран. Передаёт команды службе и её события интерфейсу, сам туннелем не управляет. */
+class MainActivity : FlutterActivity() {
+    private val background = Executors.newFixedThreadPool(8)
+    private var permission: MethodChannel.Result? = null
+    private var events: EventChannel.EventSink? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "stormgate/engine").setMethodCallHandler(::handle)
+        EventChannel(messenger, "stormgate/events").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
+                events = sink
+                Tunnel.listener = { events?.success(it) }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                events = null
+                Tunnel.listener = null
+            }
+        })
+    }
+
+    override fun onDestroy() {
+        events = null
+        Tunnel.listener = null
+        background.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeLink()?.let { events?.success(mapOf("type" to "link", "url" to it)) }
+    }
+
+    /** Ссылка отдаётся один раз: после поворота экрана или возврата тот же код не должен сработать снова. */
+    private fun takeLink(): String? {
+        val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        intent?.data = null
+        return link
+    }
+
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "device" -> result.success(device())
+            "link" -> result.success(takeLink())
+            "attach" -> result.success(if (Tunnel.phase == Phase.off) null else Tunnel.snapshot())
+            "prepare" -> prepare(result)
+            "start" -> {
+                val plan = Plan(
+                    config = call.argument<String>("config")!!,
+                    title = call.argument<String>("title")!!,
+                    port = call.argument<Int>("port")!!,
+                    secret = call.argument<String>("secret")!!,
+                )
+                try {
+                    TunnelService.start(this, plan)
+                    result.success(null)
+                } catch (error: RuntimeException) { // система не дала запустить службу
+                    Tunnel.set(Phase.off)
+                    result.error("coreFailed", error.javaClass.simpleName, null)
+                }
+            }
+            "stop" -> TunnelService.stop(this) { result.success(null) }
+            "describe" -> {
+                Tunnel.labels = LABELS.associateWith { call.argument<String>(it).orEmpty() }
+                Tunnel.rename(call.argument<String>("title").orEmpty())
+                result.success(null)
+            }
+            "reach" -> reach(call.argument<String>("host")!!, call.argument<Int>("port")!!, call.argument<Int>("timeout")!!, result)
+            "open" -> {
+                open(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))))
+                result.success(null)
+            }
+            "export" -> {
+                val text = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("name"))
+                    .putExtra(Intent.EXTRA_TEXT, call.argument<String>("text"))
+                open(Intent.createChooser(text, null))
+                result.success(null)
+            }
+            "forget" -> {
+                TunnelService.forget(this)
+                result.success(null)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun open(intent: Intent) {
+        try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            // На устройстве нет программы для такой ссылки.
+        }
+    }
+
+    // ---------------- разрешения ----------------
+    private fun prepare(result: MethodChannel.Result) {
+        // Без уведомлений туннель работает, поэтому ответа не ждём и повторно не спрашиваем: это решает система.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
+        }
+        val question = VpnService.prepare(this) ?: return result.success(true)
+        permission?.success(false)
+        permission = result
+        @Suppress("DEPRECATION") // замена требует другого базового класса экрана
+        startActivityForResult(question, VPN)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == VPN) {
+            permission?.success(resultCode == RESULT_OK)
+            permission = null
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    // ---------------- устройство ----------------
+    private fun device() = mapOf(
+        "id" to fingerprint(),
+        "version" to Build.VERSION.RELEASE,
+        "model" to if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL else "${Build.MANUFACTURER} ${Build.MODEL}",
+        "dir" to filesDir.path,
+    )
+
+    /** Номер, который Android выдаёт только этому приложению. Наружу уходит его необратимый отпечаток. */
+    @SuppressLint("HardwareIds")
+    private fun fingerprint(): String {
+        val given = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+        val source = given?.takeIf { it.isNotEmpty() } ?: getSharedPreferences("device", MODE_PRIVATE).run {
+            getString("id", null) ?: UUID.randomUUID().toString().also { edit().putString("id", it).apply() }
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest("stormgate:$source".toByteArray())
+        return digest.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun reach(host: String, port: Int, timeout: Int, result: MethodChannel.Result) = background.execute {
+        val delay = try {
+            Socket().use { socket ->
+                val address = InetSocketAddress(host, port)
+                val started = System.nanoTime()
+                socket.connect(address, timeout)
+                ((System.nanoTime() - started) / 1_000_000).toInt().coerceAtLeast(1)
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        Tunnel.onMain { result.success(delay) }
+    }
+
+    private companion object {
+        const val VPN = 1
+        const val NOTIFICATIONS = 2
+        val LABELS = listOf("on", "connecting", "disconnect", "channel")
+    }
+}

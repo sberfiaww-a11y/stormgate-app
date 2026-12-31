@@ -1,0 +1,190 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stormgate/core/auth_api.dart';
+import 'package:stormgate/core/core_config.dart';
+import 'package:stormgate/core/format.dart';
+import 'package:stormgate/core/http.dart';
+import 'package:stormgate/core/journal.dart';
+import 'package:stormgate/core/settings.dart';
+import 'package:stormgate/core/updates.dart';
+import 'package:stormgate/ui/glyphs.dart';
+import 'package:stormgate/ui/vector.dart';
+
+import 'support.dart';
+
+void main() {
+  group('форматирование', () {
+    test('часы сеанса', () {
+      expect(formatClock(const Duration(seconds: 9)), '00:00:09');
+      expect(formatClock(const Duration(hours: 26, minutes: 3, seconds: 4)), '26:03:04');
+      expect(formatClock(const Duration(seconds: -5)), '00:00:00');
+    });
+
+    test('скорость', () {
+      expect(formatSpeed(0, russian: true), ('0', 'КБ/с'));
+      expect(formatSpeed(150 * 1024, russian: true), ('150', 'КБ/с'));
+      expect(formatSpeed(1258291, russian: true), ('1,2', 'МБ/с'));
+      expect(formatSpeed(1258291, russian: false), ('1.2', 'MB/s'));
+      expect(formatSpeed(120 * 1024 * 1024, russian: false), ('120', 'MB/s'));
+      expect(formatSpeed(1000 * 1024, russian: false), ('1.0', 'MB/s'), reason: 'четырёх знаков в плитке не бывает');
+      expect(formatSpeed(-1, russian: false), ('0', 'KB/s'));
+    });
+
+    test('дата по Москве и дни словами', () {
+      final late = DateTime.utc(2026, 12, 31, 22, 30);
+      expect(formatDate(late, russian: true), '01.01.2027');
+      expect(formatDate(late, russian: false), '1 Jan 2027');
+      expect([for (final days in [1, 3, 5, 11, 21, 112]) formatDays(days, russian: true)],
+          ['1 день', '3 дня', '5 дней', '11 дней', '21 день', '112 дней']);
+      expect([formatDays(1, russian: false), formatDays(3, russian: false)], ['1 day', '3 days']);
+      expect(fill('{used} из {limit}', {'used': 1, 'limit': '∞'}), '1 из ∞');
+    });
+  });
+
+  group('журнал', () {
+    test('не хранит ни адресов, ни ключей', () {
+      final journal = Journal(clock: () => DateTime.utc(2026, 12, 31, 12, 30, 45));
+      const secrets = [
+        'dial tcp 203.0.113.7:443: timed out',
+        'lookup se.stormgate.example: no such host',
+        'GET https://sub.stormgate.example/AbCdEf123456?format=singbox',
+        'uuid 0f5a03a8-5c08-544f-a1d8-3320c5a17eb8 rejected',
+        'public_key AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+        'peer [2001:db8:85a3::8a2e:370:7334]:443 lost',
+        'stormgate://auth?code=A7K9M2',
+        '\x1B[31mFATAL\x1B[0m[0000] start service',
+      ];
+      secrets.forEach(journal.add);
+      final text = journal.export({'StormGate': '1.0.0'});
+      for (final leak in ['203.0', 'stormgate.example', 'AbCdEf', '0f5a03a8', 'AAECAw', '2001:', 'A7K9M2', '\x1B']) {
+        expect(text, isNot(contains(leak)), reason: leak);
+      }
+      expect(text, contains('2026-12-31 12:30:45Z FATAL[0000] start service'));
+    });
+
+    test('обычные строки не портит и не растёт без конца', () {
+      for (final line in ['Соединение: режим tun, Швеция · Основной ∞', 'exit code 23, attempt 2 of 5', 'version 1.14.12']) {
+        expect(Journal.redact(line), line);
+      }
+      final journal = Journal(capacity: 3);
+      for (var i = 0; i < 9; i++) {
+        journal.add('строка $i\n\n');
+      }
+      final text = journal.export(const {});
+      expect(text, isNot(contains('строка 5')));
+      expect(text, contains('строка 6'));
+      journal.clear();
+      expect(journal.export(const {}), isNot(contains('строка')));
+    });
+  });
+
+  group('обновления', () {
+    Map<String, Object?> manifest(String version, {String url = 'https://files.stormgate.test/a.apk'}) => {
+          'version': version,
+          'notes': {'ru': 'Быстрее', 'en': 'Faster'},
+          'android': {'url': url},
+        };
+
+    test('предлагается только более новая версия для своей системы', () {
+      expect(parseUpdate(manifest('1.10.0'), current: '1.9.3', system: 'android')!.notes['ru'], 'Быстрее');
+      for (final (json, current, system) in [
+        (manifest('1.9.3'), '1.9.3', 'android'),
+        (manifest('1.9.2'), '1.9.3', 'android'),
+        (manifest('2.0.0'), '1.0.0', 'windows'),
+        (manifest('2.0.0', url: 'http://files.stormgate.test/a.apk'), '1.0.0', 'android'),
+        (manifest('2.0.0', url: 'file:///etc/passwd'), '1.0.0', 'android'),
+        (manifest('2.0'), '1.0.0', 'android'),
+        (null, '1.0.0', 'android'),
+      ]) {
+        expect(parseUpdate(json, current: current, system: system), isNull);
+      }
+      expect(compareVersions('1.0.0+5', '1.0.0-beta'), 0);
+      expect(compareVersions('1.0.10', '1.0.9'), 1);
+    });
+
+    test('переход на хранилище файлов выполняется, на http нет', () async {
+      final server = FakeServer()
+        ..on('/latest.json', [
+          const HttpReply(302, '', {'location': 'https://objects.stormgate.test/file'}),
+        ])
+        ..on('/file', [const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://files.stormgate.test/a.apk"}}')]);
+      final api = UpdateApi(server.send, 'https://files.stormgate.test/latest.json');
+      expect((await api.check(current: '1.0.0', system: 'android'))!.version, '9.0.0');
+      server.on('/latest.json', [
+        const HttpReply(302, '', {'location': 'http://objects.stormgate.test/file'}),
+      ]);
+      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      expect(await UpdateApi(server.send, '').check(current: '1.0.0', system: 'android'), isNull);
+      server.on('/latest.json', [const HttpReply(404, '')]);
+      await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
+    });
+  });
+
+  group('обмен кода', () {
+    Future<Object> enter(HttpReply answer, {String base = 'https://sub.stormgate.test'}) async {
+      final server = FakeServer()..on('/api/app/exchange', [answer]);
+      try {
+        return await AuthApi(server.send, base)
+            .exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'android', model: 'Pixel 8', headers: const {'User-Agent': 'x'});
+      } on LoginFailure catch (failure) {
+        return failure.error;
+      }
+    }
+
+    test('успешный вход и тело запроса', () async {
+      final server = FakeServer()..on('/api/app/exchange', [reply('exchange_ok')]);
+      final session = await AuthApi(server.send, 'https://sub.stormgate.test')
+          .exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'windows', model: 'ПК', headers: const {});
+      expect(session.subscriptionUrl.path, '/fixture-token-1');
+      final ask = server.asked.single;
+      expect((ask.method, ask.uri.path), ('POST', '/api/app/exchange'));
+      expect(ask.body, {'code': 'A7K9M2', 'hwid': '0123456789abcdef', 'os': 'windows', 'model': 'ПК'});
+    });
+
+    test('каждая причина отказа доходит до экрана', () async {
+      for (final (status, reason, error) in [
+        (401, 'invalid_code', LoginError.invalidCode),
+        (429, 'too_many_attempts', LoginError.tooMany),
+        (403, 'subscription_missing', LoginError.missing),
+        (403, 'subscription_expired', LoginError.expired),
+        (403, 'subscription_paused', LoginError.paused),
+        (409, 'device_limit', LoginError.deviceLimit),
+        (400, 'invalid_request', LoginError.server),
+      ]) {
+        expect(await enter(HttpReply(status, '{"ok":false,"error":"текст","reason":"$reason"}')), error, reason: reason);
+      }
+      expect(await enter(const HttpReply(429, '')), LoginError.tooMany);
+      expect(await enter(const HttpReply(502, '<html>')), LoginError.server);
+      expect(await enter(const HttpReply(200, '{"ok":true}')), LoginError.server);
+      expect(await enter(const HttpReply(200, ''), base: ''), LoginError.notConfigured);
+      expect(await enter(const HttpReply(200, ''), base: 'http://sub.stormgate.test'), LoginError.notConfigured);
+    });
+  });
+
+  test('настройки переживают запись и повреждение файла', () {
+    const settings = AppSettings(language: 'en', autoConnect: true, lanDirect: false, mode: TunnelMode.proxy, selected: 'x');
+    expect(AppSettings.decode(settings.encode()).encode(), settings.encode());
+    for (final broken in [null, '', '[]', '{"language":5,"mode":"other","selected":7}']) {
+      final value = AppSettings.decode(broken);
+      expect((value.language, value.autoConnect, value.lanDirect, value.mode, value.selected), ('', false, true, TunnelMode.tun, ''));
+    }
+  });
+
+  group('рисунки', () {
+    test('путь SVG читается вместе с дугами и слитными признаками', () {
+      final box = svgPath('M10 10h20v20h-20z').getBounds();
+      expect((box.left, box.top, box.right, box.bottom), (10, 10, 30, 30));
+      final arc = svgPath('M2 12a10 10 0 0 1 20 0a10 10 0 01-20 0').getBounds();
+      expect(arc.width, closeTo(20, 0.1));
+      expect(arc.height, closeTo(20, 0.1));
+      expect(svgPath('M1 1 5 1 5 5').getBounds().right, 5, reason: 'пары после M продолжают линию');
+      expect(() => svgPath('M1 1 S2 2 3 3'), throwsFormatException);
+    });
+
+    test('все иконки помещаются в своё поле', () {
+      for (final glyph in Glyph.values) {
+        final box = svgPath(glyph.data).getBounds();
+        expect(box.left >= 0 && box.top >= 0 && box.right <= 24 && box.bottom <= 24 && box.longestSide > 8, isTrue, reason: glyph.name);
+      }
+    });
+  });
+}

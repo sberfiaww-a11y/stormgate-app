@@ -1,0 +1,260 @@
+# Сборка StormGate для Android и Windows.
+#
+# Запрос на слияние и ветка main: анализ, тесты и пробные сборки. Без ключа подписи APK получает отладочную подпись.
+# Метка v1.2.3: выпуск. Файлы и latest.json попадают в черновик GitHub Release, публикует его владелец.
+#
+# Какие переменные и секреты нужны, написано в docs/RELEASE.md.
+name: Сборка
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  FLUTTER: 3.50.4
+  # Настройки приложения. Не секреты: они видны каждому, кто открыл готовую сборку.
+  API_BASE: ${{ vars.API_BASE }}
+  BOT_USERNAME: ${{ vars.BOT_USERNAME }}
+  UPDATE_MANIFEST: ${{ vars.UPDATE_MANIFEST }}
+  SOURCE_URL: ${{ vars.SOURCE_URL }}
+  SEASON_WINTER: ${{ vars.SEASON_WINTER }}
+  # Для выпуска недостающая настройка или ключ останавливает сборку, для проверки только предупреждает.
+  RELEASE: ${{ github.ref_type == 'tag' && '--release' || '' }}
+
+jobs:
+  check:
+    name: Анализ и тесты
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Версия и настройки
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          python3 -m unittest tool/release_test.py
+          python3 tool/release.py version --tag "$TAG"
+          python3 tool/release.py defines $RELEASE
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter test
+      - name: Конфигурации принимает само ядро
+        env:
+          CORE: sing-box-1.14.12-linux-amd64
+          SHA256: 46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
+        run: |
+          dart run tool/emit_configs.dart dist/configs
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/core.tar.gz" \
+            "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/$CORE.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/core.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/core.tar.gz" -C "$RUNNER_TEMP"
+          for config in dist/configs/*.json; do
+            echo "$config"
+            "$RUNNER_TEMP/$CORE/sing-box" check -c "$config"
+          done
+
+  libbox:
+    name: Ядро для Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Ядро собирается один раз на версию, дальше берётся из кэша.
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: android/app/libs/libbox.aar
+          key: libbox-${{ hashFiles('tool/build_libbox.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.12
+          cache: false
+      - name: NDK той версии, которую ждёт ядро
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo y | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.0.13004108" > /dev/null
+      - name: Сборка ядра
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash tool/build_libbox.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libbox
+          path: android/app/libs/libbox.aar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  android:
+    name: Android
+    needs: [check, libbox]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libbox
+          path: android/app/libs
+      - name: Настройки и ключ подписи
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 tool/release.py defines $RELEASE
+          python3 tool/release.py signing $RELEASE
+      - name: Универсальный APK
+        run: |
+          flutter build apk --release --dart-define-from-file=dist/defines.json
+          cp build/app/outputs/flutter-apk/app-release.apk dist/StormGate-android-universal.apk
+      - name: APK для arm64
+        run: |
+          flutter build apk --release --target-platform android-arm64 --dart-define-from-file=dist/defines.json
+          cp build/app/outputs/flutter-apk/app-release.apk dist/StormGate-android-arm64-v8a.apk
+      - name: Состав и подпись
+        run: |
+          rm -f android/key.properties android/release.keystore
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          for apk in dist/*.apk; do
+            echo "== $apk"
+            "$signer" verify --print-certs "$apk"
+            unzip -l "$apk" > "$RUNNER_TEMP/files.txt"
+            grep -q "lib/arm64-v8a/libbox.so" "$RUNNER_TEMP/files.txt"
+            grep -q "lib/arm64-v8a/libapp.so" "$RUNNER_TEMP/files.txt"
+          done
+          if unzip -l dist/StormGate-android-arm64-v8a.apk | grep -E "lib/(armeabi-v7a|x86)"; then
+            echo "::error::В APK для arm64 попали лишние библиотеки"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: StormGate-android
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows:
+    name: Windows
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - name: Ядро и настройки
+        shell: bash
+        run: |
+          pwsh -NoProfile -File tool/fetch_core.ps1
+          python tool/release.py defines $RELEASE
+      - run: flutter build windows --release --dart-define-from-file=dist/defines.json
+      - name: Состав папки программы
+        shell: bash
+        run: |
+          for file in StormGate.exe StormGateCore.exe core/sing-box.exe flutter_windows.dll data/app.so data/icudtl.dat \
+              data/flutter_assets/LICENSE msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+            test -s "build/windows/x64/runner/Release/$file" || { echo "::error::Нет файла $file"; exit 1; }
+          done
+      - name: Помощник на настоящем ядре
+        shell: bash
+        run: |
+          dart run tool/emit_configs.dart dist/configs
+          python tool/try_helper.py build/windows/x64/runner/Release/StormGateCore.exe \
+            dist/configs/subscription_full-windows-proxy-lan.json
+      # Подпись Windows подключается здесь, до упаковки: StormGate.exe и StormGateCore.exe, а после упаковки установщик.
+      # Файл core/sing-box.exe не подписывайте: помощник сверяет его с отпечатком, вшитым при сборке.
+      - name: Переносная версия и установщик
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build\windows\x64\runner\Release'
+          $portable = Join-Path $env:RUNNER_TEMP 'StormGate'
+          Copy-Item -Recurse -Path $release -Destination $portable
+          Copy-Item -Path LICENSE -Destination (Join-Path $portable 'LICENSE.txt')
+          Copy-Item -Path NOTICE.md -Destination (Join-Path $portable 'NOTICE.txt')
+          Compress-Archive -Path $portable -DestinationPath dist\StormGate-windows-x64-portable.zip
+          $version = python tool\release.py version
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" windows\installer\stormgate.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: StormGate-windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Черновик выпуска
+    if: github.ref_type == 'tag'
+    needs: [android, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: StormGate-*
+          path: dist
+          merge-multiple: true
+      - name: latest.json и контрольные суммы
+        env:
+          BASE: ${{ vars.DOWNLOAD_BASE || format('https://github.com/{0}/releases/download/{1}', github.repository, github.ref_name) }}
+        run: |
+          python3 tool/release.py manifest --base "$BASE" --notes "$RUNNER_TEMP/notes.md"
+          cat dist/latest.json dist/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          name: StormGate ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/notes.md
+          draft: true
+          fail_on_unmatched_files: true
+          files: dist/*

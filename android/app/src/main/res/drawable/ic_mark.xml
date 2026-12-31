@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Создано tool/make_icons.mjs из того же рисунка, что и знак в приложении. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group android:scaleX="0.05759" android:scaleY="0.05759" android:translateX="-2.743" android:translateY="-3.319">
+        <path android:pathData="M85 101 L183 156 Q256 122 329 156 L427 101 L414 234 L447 287 L413 288 L441 328 L395 324 L408 350 L304 396 L256 432 L208 396 L104 350 L117 324 L71 328 L99 288 L65 287 L98 234 Z M234 134 L312 144 L264 183 L298 184 L233 250 L251 207 L200 207 Z M109 136 L164 172 L120 209 Z M403 136 L348 172 L392 209 Z M125 247 Q185 253 232 283 Q213 305 189 304 Q152 301 125 247 Z M387 247 Q327 253 280 283 Q299 305 323 304 Q360 301 387 247 Z" android:fillColor="#FFFFFFFF" android:fillType="evenOdd" />
+    </group>
+</vector>

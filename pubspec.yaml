@@ -1,0 +1,24 @@
+name: stormgate
+description: StormGate ⚡ — клиент для Android и Windows.
+publish_to: none
+# Номер сборки растёт с каждым выпуском: по нему Android решает, можно ли обновить приложение.
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Единственный внешний пакет: ключи подписки лежат в Keystore и в защищённом хранилище Windows.
+  flutter_secure_storage: 11.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  assets:
+    - LICENSE

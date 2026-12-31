@@ -1,0 +1,13 @@
+{
+ "status": 200,
+ "headers": {
+  "profile-title": "base64:U3Rvcm1HYXRlIOKaoSBb0JTQvtC8XQ==",
+  "announce": "base64:4puUINCb0LjQvNC40YIg0YPRgdGC0YDQvtC50YHRgtCyINC40YHRh9C10YDQv9Cw0L0gKDEg0LjQtyAxKS4K0KPQtNCw0LvQuNGC0LUg0LvQuNGI0L3QtdC1INGD0YHRgtGA0L7QudGB0YLQstC+INCyINCx0L7RgtC1OiDQnNC+0Lgg0L/QvtC00L/QuNGB0LrQuCDihpIg0KPRgdGC0YDQvtC50YHRgtCy0LA=",
+  "subscription-userinfo": "upload=0; download=0; total=0; expire=4000000000",
+  "profile-update-interval": "1",
+  "support-url": "https://t.me/fixture_support",
+  "x-stormgate-account": "eyJzdGF0ZSI6ICJkZXZpY2VfbGltaXQiLCAibmFtZSI6ICLQlNC+0LwiLCAiZXhwaXJlc19hdCI6IDQwMDAwMDAwMDAsICJ1bmxpbWl0ZWQiOiBmYWxzZSwgInRhcmlmZiI6ICIzINC80LXRgdGP0YbQsCIsICJkZXZpY2VzIjogMSwgImRldmljZV9saW1pdCI6IDF9",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"outbounds\": [{\"type\": \"selector\", \"tag\": \"🚀 StormGate⚡\", \"outbounds\": [\"🚨 Лимит устройств исчерпан\", \"🚨 Докупите или сбросьте в боте\", \"🚨 Telegram: @fixture_gate_bot\"]}, {\"type\": \"vless\", \"tag\": \"🚨 Лимит устройств исчерпан\", \"server\": \"127.0.0.1\", \"server_port\": 1, \"uuid\": \"00000000-0000-0000-0000-000000000001\"}, {\"type\": \"vless\", \"tag\": \"🚨 Докупите или сбросьте в боте\", \"server\": \"127.0.0.1\", \"server_port\": 2, \"uuid\": \"00000000-0000-0000-0000-000000000002\"}, {\"type\": \"vless\", \"tag\": \"🚨 Telegram: @fixture_gate_bot\", \"server\": \"127.0.0.1\", \"server_port\": 3, \"uuid\": \"00000000-0000-0000-0000-000000000003\"}], \"route\": {\"final\": \"🚀 StormGate⚡\"}}"
+}

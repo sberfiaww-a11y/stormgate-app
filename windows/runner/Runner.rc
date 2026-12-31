@@ -1,0 +1,12 @@
+#pragma code_page(65001)
+#include <winres.h>
+
+#include "resource.h"
+
+IDI_APP_ICON ICON "resources\\app_icon.ico"
+IDI_TRAY_ON ICON "resources\\tray_on.ico"
+IDI_TRAY_OFF ICON "resources\\tray_off.ico"
+
+#define APP_FILE "StormGate.exe"
+#define APP_ABOUT "StormGate"
+#include "shared/version.rc.h"
