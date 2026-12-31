@@ -138,6 +138,7 @@ void main() {
       expect(bench.engine.described['state'], 'connecting');
       hold.complete();
       await tester.runAsync(Bench.calm);
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text(ru.stateOn), findsOneWidget);
       expect(find.text(ru.hintOn), findsOneWidget);
@@ -269,10 +270,12 @@ void main() {
       final bench = Bench(signedIn: false);
       await tester.pumpWidget(StormGateApp(controller: bench.controller));
       await tester.runAsync(bench.boot);
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(LoginScreen), findsOneWidget);
       await tester.enterText(find.byType(EditableText), 'A7K9M2');
       await tester.runAsync(Bench.calm);
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(HomeScreen), findsOneWidget);
       await tester.tap(find.bySemanticsLabel(ru.profile));
