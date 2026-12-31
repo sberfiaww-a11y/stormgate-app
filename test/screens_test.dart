@@ -128,31 +128,34 @@ void main() {
 
     testWidgets('кнопка проводит через все состояния', (tester) async {
       final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
-      final bench = await open(tester);
-      expect(find.text(ru.stateOff), findsOneWidget);
-      final hold = bench.engine.hold = Completer<void>();
-      await tester.tap(find.byType(PowerButton));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text(ru.stateConnecting), findsOneWidget);
-      expect(bench.engine.described['state'], 'connecting');
-      hold.complete();
-      await tester.runAsync(Bench.calm);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text(ru.stateOn), findsOneWidget);
-      expect(find.text(ru.hintOn), findsOneWidget);
-      expect(find.bySemanticsLabel('00:00:09'), findsOneWidget);
-      bench.core.speed.add(const Traffic(150 * 1024, 1258291));
-      await tester.runAsync(Bench.calm);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('1,2 МБ/с', findRichText: true), findsOneWidget);
-      expect(find.textContaining('150 КБ/с', findRichText: true), findsOneWidget);
-      await tester.tap(find.byType(PowerButton));
-      await tester.runAsync(Bench.calm);
-      await tester.pumpAndSettle();
-      expect(find.text(ru.stateOff), findsOneWidget);
-      await leave(tester, bench);
+      try {
+        final bench = await open(tester);
+        expect(find.text(ru.stateOff), findsOneWidget);
+        final hold = bench.engine.hold = Completer<void>();
+        await tester.tap(find.byType(PowerButton));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text(ru.stateConnecting), findsOneWidget);
+        expect(bench.engine.described['state'], 'connecting');
+        hold.complete();
+        await tester.runAsync(Bench.calm);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text(ru.stateOn), findsOneWidget);
+        expect(find.text(ru.hintOn), findsOneWidget);
+        expect(find.bySemanticsLabel('00:00:09'), findsOneWidget);
+        bench.core.speed.add(const Traffic(150 * 1024, 1258291));
+        await tester.runAsync(Bench.calm);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('1,2 МБ/с', findRichText: true), findsOneWidget);
+        expect(find.textContaining('150 КБ/с', findRichText: true), findsOneWidget);
+        await tester.tap(find.byType(PowerButton));
+        await tester.runAsync(Bench.calm);
+        await tester.pumpAndSettle();
+        expect(find.text(ru.stateOff), findsOneWidget);
+        await leave(tester, bench);
+      } finally {
+        semantics.dispose();
+      }
     });
 
     testWidgets('срок, устройства и локация на месте', (tester) async {
@@ -260,44 +263,48 @@ void main() {
   group('приложение целиком', () {
     testWidgets('вход, главный экран и выход с подтверждением', (tester) async {
       final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
-      tester.view
-        ..physicalSize = const Size(1170, 5700)
-        ..devicePixelRatio = 3;
-      addTearDown(tester.view.reset);
-      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
-      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-      final bench = Bench(signedIn: false);
-      await tester.pumpWidget(StormGateApp(controller: bench.controller));
-      await tester.runAsync(bench.boot);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.byType(LoginScreen), findsOneWidget);
-      await tester.enterText(find.byType(EditableText), 'A7K9M2');
-      await tester.runAsync(Bench.calm);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.byType(HomeScreen), findsOneWidget);
-      await tester.tap(find.bySemanticsLabel(ru.profile));
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(button(ru.signOut));
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text(ru.signOutTitle), findsOneWidget);
-      await tester.tap(button(ru.cancel));
-      await tester.pump(const Duration(seconds: 1));
-      expect(bench.controller.signedIn, isTrue);
-      await tester.tap(button(ru.signOut));
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(button(ru.signOut).last);
-      await tester.runAsync(Bench.calm);
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.byType(LoginScreen), findsOneWidget);
-      expect(bench.vault.values, isEmpty);
-      await leave(tester, bench);
+      try {
+        tester.view
+          ..physicalSize = const Size(1170, 5700)
+          ..devicePixelRatio = 3;
+        addTearDown(tester.view.reset);
+        tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+        final bench = Bench(signedIn: false);
+        await tester.pumpWidget(StormGateApp(controller: bench.controller));
+        await tester.runAsync(bench.boot);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(LoginScreen), findsOneWidget);
+        await tester.enterText(find.byType(EditableText), 'A7K9M2');
+        await tester.runAsync(Bench.calm);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(HomeScreen), findsOneWidget);
+        await tester.tap(find.bySemanticsLabel(ru.profile));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.tap(button(ru.signOut));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text(ru.signOutTitle), findsOneWidget);
+        await tester.tap(button(ru.cancel));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(bench.controller.signedIn, isTrue);
+        await tester.tap(button(ru.signOut));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.tap(button(ru.signOut).last);
+        await tester.runAsync(Bench.calm);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(LoginScreen), findsOneWidget);
+        expect(bench.vault.values, isEmpty);
+        await leave(tester, bench);
+      } finally {
+        semantics.dispose();
+      }
     });
   });
 
