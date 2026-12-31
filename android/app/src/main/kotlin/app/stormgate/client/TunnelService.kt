@@ -35,11 +35,16 @@ class TunnelService : VpnService(), CommandServerHandler {
     private var core: CommandServer? = null
     private var tunnel: ParcelFileDescriptor? = null
 
+    /** Безопасный запуск задачи в рабочем потоке: не падает, если служба уже закрывается. */
+    private fun runWorker(task: () -> Unit) {
+        if (!worker.isShutdown) runCatching { worker.execute(task) }
+    }
+
     /** Во сне система почти не даёт сети. Ядро на это время замолкает, а после пробуждения обновляет соединения. */
     private val idle = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val asleep = getSystemService(PowerManager::class.java).isDeviceIdleMode
-            worker.execute { core?.let { if (asleep) it.pause() else it.wake() } }
+            runWorker { core?.let { if (asleep) it.pause() else it.wake() } }
         }
     }
 
@@ -73,14 +78,14 @@ class TunnelService : VpnService(), CommandServerHandler {
 
     private fun open(given: Plan?) {
         Tunnel.set(Phase.connecting, given)
-        worker.execute {
+        runWorker {
             val plan = given ?: Plan.decode(stored.read())?.onPort(freePort())
             if (plan == null) {
                 close(null)
-                return@execute
+                return@runWorker
             }
             try {
-                if (prepare(this) != null) return@execute close("permission")
+                if (prepare(this) != null) return@runWorker close("permission")
                 // Без сохранённой копии соединение работает, система лишь не сможет восстановить его сама.
                 if (given != null) runCatching { stored.write(given.encode()) }.onFailure { Tunnel.log("Хранилище: ${it.javaClass.simpleName}") }
                 Core.setup(this)
@@ -104,7 +109,7 @@ class TunnelService : VpnService(), CommandServerHandler {
     private fun close(failure: String?) {
         if (failure == null) setWanted(this, false)
         Tunnel.set(Phase.stopping)
-        worker.execute {
+        runWorker {
             // Адаптер закрывается первым: трафик сразу возвращается в обычную сеть и не ждёт остановки ядра.
             runCatching { tunnel?.close() }
             tunnel = null
@@ -126,9 +131,9 @@ class TunnelService : VpnService(), CommandServerHandler {
     override fun onRevoke() = close("revoked")
 
     override fun onDestroy() {
-        unregisterReceiver(idle)
+        runCatching { unregisterReceiver(idle) }
         Tunnel.redraw = null
-        worker.execute {
+        runWorker {
             // Обычно здесь уже пусто. Но если службу снимает сама система, адаптер не должен остаться открытым.
             runCatching { tunnel?.close() }
             runCatching { core?.close() }

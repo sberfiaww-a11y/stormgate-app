@@ -133,6 +133,14 @@ def main(helper: list[str], sample: Path) -> None:
             session.drop()
         finally:
             core.write_bytes(original)
+
+    print("Опасная конфигурация")
+    bad = json.loads(json.dumps(config))
+    bad["log"]["output"] = r"C:\Windows\Temp\stormgate-forbidden.log"
+    session = Session(helper, bad)
+    expect("FAILED core-config" in session.lines.read(), "помощник отклонил запись файла из конфигурации")
+    session.process.wait(15)
+    session.drop()
     print("Готово")
 
 

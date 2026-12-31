@@ -49,13 +49,14 @@ void main() {
         'GET https://sub.stormgate.example/AbCdEf123456?format=singbox',
         'uuid 0f5a03a8-5c08-544f-a1d8-3320c5a17eb8 rejected',
         'public_key AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+        'key Ab+Cd/1234567890== short_id=a1b2c3d4',
         'peer [2001:db8:85a3::8a2e:370:7334]:443 lost',
         'stormgate://auth?code=A7K9M2',
         '\x1B[31mFATAL\x1B[0m[0000] start service',
       ];
       secrets.forEach(journal.add);
       final text = journal.export({'StormGate': '1.0.0'});
-      for (final leak in ['203.0', 'stormgate.example', 'AbCdEf', '0f5a03a8', 'AAECAw', '2001:', 'A7K9M2', '\x1B']) {
+      for (final leak in ['203.0', 'stormgate.example', 'AbCdEf', '0f5a03a8', 'AAECAw', 'Ab+Cd/', 'a1b2c3d4', '2001:', 'A7K9M2', '\x1B']) {
         expect(text, isNot(contains(leak)), reason: leak);
       }
       expect(text, contains('2026-12-31 12:30:45Z FATAL[0000] start service'));
@@ -111,6 +112,14 @@ void main() {
       expect((await api.check(current: '1.0.0', system: 'android'))!.version, '9.0.0');
       server.on('/latest.json', [
         const HttpReply(302, '', {'location': 'http://objects.stormgate.test/file'}),
+      ]);
+      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      server.on('/latest.json', [
+        const HttpReply(302, '', {'location': 'https://evil.example/file'}),
+      ]);
+      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      server.on('/latest.json', [
+        const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://evil.example/a.apk"}}'),
       ]);
       expect(await api.check(current: '1.0.0', system: 'android'), isNull);
       expect(await UpdateApi(server.send, '').check(current: '1.0.0', system: 'android'), isNull);

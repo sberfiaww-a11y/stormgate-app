@@ -18,6 +18,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iterator>
 #include <mutex>
@@ -394,12 +395,57 @@ void Run(const Options& options, const std::wstring& path, const std::string& co
   }
 }
 
+// Проверяет, что повышенному ядру не переданы ключи записи файлов или загрузки внешнего интерфейса.
+bool SafeConfig(const std::string& config) {
+  if (config.empty() || config.find('\0') != std::string::npos) return false;
+  auto trim_space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+  size_t first = 0, last = config.size();
+  while (first < last && trim_space(config[first])) ++first;
+  while (last > first && trim_space(config[last - 1])) --last;
+  if (last - first < 2 || config[first] != '{' || config[last - 1] != '}') return false;
+
+  static const std::string kForbidden[] = {
+      "output", "cache_file", "external_ui", "external_ui_download_url", "store_rdrc", "store_fakeip",
+  };
+  for (size_t i = first; i < last; ++i) {
+    if (config[i] != '"') continue;
+    std::string token;
+    bool has_unicode_escape = false;
+    ++i;
+    while (i < last && config[i] != '"') {
+      if (config[i] == '\\') {
+        if (i + 1 >= last) return false;
+        if (config[i + 1] == 'u' || config[i + 1] == 'U') has_unicode_escape = true;
+        token.push_back(config[i + 1]);
+        i += 2;
+      } else {
+        token.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(config[i]))));
+        ++i;
+      }
+    }
+    if (i >= last) return false;
+    size_t after = i + 1;
+    while (after < last && trim_space(config[after])) ++after;
+    if (after < last && config[after] == ':') {
+      if (has_unicode_escape) return false;
+      for (const std::string& bad : kForbidden) {
+        if (token == bad) return false;
+      }
+    }
+  }
+  return true;
+}
+
 int Serve(const Options& options) {
   Link link;
   if (!link.Open(options.port, options.token)) return EXIT_FAILURE;
   std::string config;
   if (!link.ReadConfig(&config)) return EXIT_FAILURE;
 
+  if (!SafeConfig(config)) {
+    link.Say("FAILED core-config");
+    return EXIT_FAILURE;
+  }
   if (options.tun && !Elevated()) {
     link.Say("FAILED rights");
     return EXIT_FAILURE;

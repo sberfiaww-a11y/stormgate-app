@@ -93,7 +93,10 @@ class MainActivity : FlutterActivity() {
             }
             "reach" -> reach(call.argument<String>("host")!!, call.argument<Int>("port")!!, call.argument<Int>("timeout")!!, result)
             "open" -> {
-                open(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))))
+                val uri = runCatching { Uri.parse(call.argument<String>("url").orEmpty()) }.getOrNull()
+                if (uri != null && uri.scheme?.lowercase() in setOf("https", "tg")) {
+                    open(Intent(Intent.ACTION_VIEW, uri))
+                }
                 result.success(null)
             }
             "export" -> {

@@ -63,6 +63,16 @@ class NetworkWatch(private val service: VpnService) {
     fun start() {
         if (started) return
         started = true
+        // Синхронно подхватываем активную не-VPN сеть, чтобы первый DNS-запрос ядра не получил ENETUNREACH до callback.
+        connectivity.activeNetwork?.let { active ->
+            val caps = connectivity.getNetworkCapabilities(active)
+            if (caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                current = active
+            }
+        }
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> connectivity.registerBestMatchingNetworkCallback(request, callback, handler)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> connectivity.requestNetwork(request, callback, handler)
