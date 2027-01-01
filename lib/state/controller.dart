@@ -1095,8 +1095,18 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  bool _current(int epoch, CoreControl core, String? tag) =>
-      !_gone && !_quitting && signedIn && hasAccess && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
+  bool _current(int epoch, CoreControl core, String? tag) {
+    // Check the operation's owner first: an old callback must never stop a newer tunnel.
+    if (_gone || _quitting || !signedIn || epoch != _probeEpoch || !identical(core, _core) ||
+        link != LinkState.on || selected?.tag != tag) {
+      return false;
+    }
+    if (hasAccess) return true;
+    // Checking temporarily disarms the periodic timer. If access expired during
+    // native I/O, complete cleanup instead of abandoning the checking phase.
+    unawaited(_stopForNoAccess());
+    return false;
+  }
 
   Future<bool> _ready(CoreControl core) async {
     try {
@@ -1109,7 +1119,11 @@ class AppController extends ChangeNotifier {
   /// Serialize selector writes, not route probes. Even if an old native write takes longer,
   /// the latest selected route is applied last. Discard its predecessor's late probe entirely.
   Future<void> _synchronize(CoreControl core, {bool restartOnMissing = false}) async {
-    if (_gone || _quitting || !signedIn || link != LinkState.on || !hasAccess) return;
+    if (_gone || _quitting || !signedIn || !identical(core, _core) || link != LinkState.on) return;
+    if (!hasAccess) {
+      await _stopForNoAccess();
+      return;
+    }
     if (!_runningMatches) {
       if (_profiles == null || (_runningRevision == null && _legacyWithoutCatalogue)) {
         _phase(RoutePhase.unavailable, selected?.tag);
