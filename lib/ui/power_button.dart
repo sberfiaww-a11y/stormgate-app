@@ -20,6 +20,7 @@ class PowerButton extends StatefulWidget {
     required this.state,
     required this.label,
     required this.onTap,
+    required this.stopAction,
     required this.frame,
     required this.builder,
     this.reconnecting = false,
@@ -38,6 +39,7 @@ class PowerButton extends StatefulWidget {
 
   /// `null`: сейчас нажать нельзя.
   final VoidCallback? onTap;
+  final bool stopAction;
   final GateFrame frame;
   final Widget Function(BuildContext context, Widget gate, Widget action) builder;
   final bool reconnecting, problem, verified, unavailable;
@@ -67,7 +69,9 @@ class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStat
   void didUpdateWidget(PowerButton old) {
     super.didUpdateWidget(old);
     if (!old.verified && widget.verified && widget.state == LinkState.on) unawaited(HapticFeedback.mediumImpact());
-    if (old.onTap != null && widget.onTap == null) _lean(over: false, pressed: false);
+    if (old.stopAction != widget.stopAction || (old.onTap != null && widget.onTap == null)) {
+      _lean(over: false, pressed: false);
+    }
   }
 
   void _lean({bool? over, bool? pressed}) {
@@ -113,6 +117,8 @@ class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStat
               onEnter: (_) => _lean(over: true),
               onExit: (_) => _lean(over: false),
               child: GestureDetector(
+                // A native state change must cancel a gesture aimed at the old action.
+                key: ValueKey(widget.stopAction),
                 behavior: HitTestBehavior.opaque,
                 excludeFromSemantics: true,
                 onTapDown: enabled ? (_) => _lean(pressed: true) : null,
@@ -127,6 +133,7 @@ class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStat
     );
     final forward = widget.state == LinkState.off;
     final action = IceButton(
+      key: ValueKey(widget.stopAction),
       text: widget.label,
       look: widget.look ?? (forward ? ButtonLook.pearl : ButtonLook.tone),
       haptic: false,

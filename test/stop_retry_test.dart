@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stormgate/l10n/strings.dart';
 import 'package:stormgate/platform/engine.dart';
 import 'package:stormgate/state/controller.dart';
-
+import 'package:stormgate/ui/gate.dart';
 import 'package:stormgate/ui/power_button.dart';
 
 import 'render_ux_preview.dart' show Preview;
@@ -81,6 +82,30 @@ void main() {
     expect((p.bench.controller.link, p.bench.engine.started.length), (LinkState.off, 1));
     await p.close();
   });
+
+  for (final overGate in [false, true]) {
+    testWidgets('stop pointer action cannot become connect on release (gate=$overGate)', (tester) async {
+      final p = await Preview.open(tester, 'stop-pointer');
+      await p.reach('stop-unconfirmed');
+      final power = tester.widget<PowerButton>(find.byType(PowerButton));
+      final point = overGate
+          ? tester.getTopLeft(find.byType(GateScene)) + power.frame.touch.center
+          : tester.getCenter(find.text(Strings.russian.retry).first);
+      final pointer = await tester.startGesture(point);
+      await tester.pump(const Duration(milliseconds: 150));
+      p.bench.engine.emit(const EngineEvent(LinkState.off));
+      await p.settle();
+      expect(p.bench.controller.link, LinkState.off);
+      expect(find.text(Strings.russian.connect), findsOneWidget);
+      await pointer.up();
+      await p.settle();
+      expect((p.bench.controller.link, p.bench.engine.started.length), (LinkState.off, 1));
+      await tester.tapAt(point); // a new, deliberate Connect gesture is still allowed
+      await p.settle();
+      expect((p.bench.controller.link, p.bench.engine.started.length), (LinkState.on, 2));
+      await p.close();
+    });
+  }
 
   testWidgets('missing native reply unlocks retry after the bounded wait, not a new connection', (tester) async {
     final b = (await tester.runAsync(online))!, c = b.controller;

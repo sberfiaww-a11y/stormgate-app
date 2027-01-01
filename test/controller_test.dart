@@ -56,14 +56,14 @@ void main() {
     bench.engine.openLink('stormgate://auth?code=C7K9M2');
     await Bench.calm();
     expect((bench.controller.offeredCode, bench.controller.replacementCode), (null, 'C7K9M2'));
-    bench.controller.dropReplacement();
+    bench.controller.dropReplacement(bench.controller.replacementIntent);
     expect((bench.controller.replacementCode, bench.controller.signedIn), (null, true));
     bench.engine.openLink('stormgate://auth?code=НЕКОД');
     await Bench.calm();
     expect(bench.controller.replacementCode, isNull);
     bench.engine.openLink('stormgate://auth?code=C7K9M2');
     await Bench.calm();
-    expect(await bench.controller.replaceAccount(), isNull);
+    expect(await bench.controller.replaceAccount(bench.controller.replacementIntent), isNull);
     expect(bench.controller.signedIn, isTrue);
     expect(bench.engine.forgotten, isTrue);
     bench.controller.dispose();
@@ -76,7 +76,7 @@ void main() {
     bench.server.on('/api/app/exchange', [const HttpReply(401, '{"reason":"invalid_code"}')]);
     bench.engine.openLink('stormgate://auth?code=C7K9M2');
     await Bench.calm();
-    expect((await controller.replaceAccount())!.error, LoginError.invalidCode);
+    expect((await controller.replaceAccount(controller.replacementIntent))!.error, LoginError.invalidCode);
     expect((controller.signedIn, controller.profiles?.profiles.length, controller.replacementCode), (true, 8, null));
     expect(bench.engine.forgotten, isFalse);
     expect(bench.vault.values.keys, {'session', 'profiles'});

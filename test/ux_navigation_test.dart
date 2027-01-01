@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stormgate/app.dart';
+import 'package:stormgate/core/profiles.dart';
 import 'package:stormgate/core/settings.dart';
 import 'package:stormgate/l10n/strings.dart';
 import 'package:stormgate/ui/home_screen.dart';
@@ -12,6 +14,7 @@ import 'package:stormgate/ui/profile_screen.dart';
 import 'package:stormgate/ui/power_button.dart';
 import 'package:stormgate/ui/theme.dart';
 
+import 'render_ux_preview.dart' show Preview;
 import 'support.dart';
 
 Future<void> _ready(WidgetTester t) async {
@@ -142,6 +145,58 @@ void main() {
     bench.controller.dispose();
   });
 
+
+  for (final bookmark in [false, true]) {
+    testWidgets('latency reorder cannot retarget existing gesture (bookmark=$bookmark)', (t) async {
+      final preview = await Preview.open(t, 'route-pointer', size: const Size(1280, 900));
+      final bench = preview.bench, c = bench.controller, s = Strings.russian;
+      await preview.connect();
+      final first = preview.route(LocationGroup.finland), second = preview.route(LocationGroup.finland, 1);
+      final previous = c.selected!.tag;
+      expect(previous, isNot(first.tag));
+      expect(previous, isNot(second.tag));
+      final hold = bench.core.hold = Completer<void>();
+      bench.core.delays = {...bench.core.delays, first.tag: 120, second.tag: 20};
+      await preview.run(() async => unawaited(c.measure()));
+      expect(c.measuring, isTrue);
+      await t.tap(find.bySemanticsLabel('${s.sort}: ${s.sortDefault}'));
+      await preview.settle();
+      final group = find.byKey(const ValueKey('group-finland'));
+      await t.ensureVisible(group);
+      await t.tap(group);
+      await preview.settle();
+      final a = find.text(s.routeName(first)), b = find.text(s.routeName(second));
+      final target = find.bySemanticsLabel(bookmark ? '${s.saveLocation}: ${s.routeName(first)}' : s.routeName(first));
+      await t.ensureVisible(target);
+      await preview.settle();
+      expect(t.getTopLeft(a).dy, lessThan(t.getTopLeft(b).dy));
+      final pointer = await t.startGesture(t.getCenter(target));
+      await t.pump(const Duration(milliseconds: 150));
+      hold.complete();
+      await preview.settle();
+      expect(c.measuring, isFalse);
+      expect(t.getTopLeft(a).dy, greaterThan(t.getTopLeft(b).dy));
+      await pointer.up();
+      await preview.settle();
+      if (bookmark) {
+        expect(c.settings.favorites, anyOf(isEmpty, equals({first.tag})));
+        expect(c.selected?.tag, previous);
+      } else {
+        expect(c.selected?.tag, anyOf(previous, first.tag));
+        expect(bench.core.chosen, isNot(contains(second.tag)));
+      }
+      final next = find.bySemanticsLabel(bookmark ? '${s.saveLocation}: ${s.routeName(second)}' : s.routeName(second));
+      await t.ensureVisible(next);
+      await t.tap(next);
+      await preview.settle();
+      if (bookmark) {
+        expect(c.settings.favorites, contains(second.tag));
+      } else {
+        expect(c.selected?.tag, second.tag);
+      }
+      await preview.close();
+    });
+  }
   testWidgets('private bookmarks are cleared on sign out', (t) async {
     final bench = Bench();
     await t.runAsync(bench.boot);

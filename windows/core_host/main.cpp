@@ -176,15 +176,23 @@ class Link {
   // true: complete STOP; false: EOF/error. Keep the socket open so another
   // STOP can retry a failed cleanup without ever launching a new core.
   bool WaitForStop() {
-    char buffer[64];
-    while (true) {
-      const int got = ::recv(socket_, buffer, static_cast<int>(sizeof(buffer)), 0);
-      if (got <= 0) return false;
-      if (commands_.Consume(std::string_view(buffer, static_cast<size_t>(got)))) return true;
-    }
+    // A retry watcher must stop even when the peer keeps the socket open
+    // after STOPPED. Windows shutdown alone need not wake a pending recv.
+    return AwaitStopCommand(commands_, [&]() { return closing_.load(); }, [&]() {
+      fd_set ready;
+      FD_ZERO(&ready);
+      FD_SET(socket_, &ready);
+      timeval interval = {0, 200000};
+      return ::select(0, &ready, nullptr, nullptr, &interval);
+    }, [&](char* bytes, int size) {
+      return ::recv(socket_, bytes, size, 0);
+    });
   }
 
-  void Shut() { ::shutdown(socket_, SD_BOTH); }
+  void Shut() {
+    closing_.store(true);
+    ::shutdown(socket_, SD_BOTH);
+  }
 
  private:
   bool Read(char* data, size_t size) {
@@ -200,6 +208,7 @@ class Link {
   SOCKET socket_ = INVALID_SOCKET;
   std::mutex writing_;
   StopCommandReader commands_;
+  std::atomic<bool> closing_{false};
 };
 
 // ---------- файл ядра ----------

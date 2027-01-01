@@ -461,7 +461,7 @@ class GroupCard extends StatelessWidget {
           ),
         if (expanded)
           for (final profile in profiles)
-            _RouteRow(controller: controller, profile: profile, strings: strings, embedded: embedded, showPin: showPin),
+            _RouteRow(key: ValueKey(profile.tag), controller: controller, profile: profile, strings: strings, embedded: embedded, showPin: showPin),
         if (expanded) const SizedBox(height: 8),
       ],
     );
@@ -469,7 +469,7 @@ class GroupCard extends StatelessWidget {
 }
 
 class _RouteRow extends StatelessWidget {
-  const _RouteRow({required this.controller, required this.profile, required this.strings, required this.embedded, required this.showPin});
+  const _RouteRow({super.key, required this.controller, required this.profile, required this.strings, required this.embedded, required this.showPin});
 
   final AppController controller;
   final ServerProfile profile;

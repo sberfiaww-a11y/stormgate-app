@@ -60,5 +60,27 @@ int main() {
   if (!oversized.Consume("UNKNOWN\nSTOP\r\n")) return EXIT_FAILURE;
   StopCommandReader exact;
   if (exact.Consume("STOPPING\nSTOP!\n") || !exact.Consume("STOP\n")) return EXIT_FAILURE;
+  // The peer keeps its link open after STOPPED; an idle poll must never
+  // leave the watcher in a blocking read when the helper is shutting down.
+  StopCommandReader watcher;
+  bool closing = false;
+  int polls = 0, reads = 0;
+  const auto closed = [&]() { return closing; };
+  const auto poll = [&]() {
+    ++polls;
+    if (polls == 3) closing = true;
+    return polls == 1 ? 1 : 0;  // first STOP, then an open and idle link
+  };
+  const auto receive = [&](char* bytes, int capacity) {
+    ++reads;
+    if (capacity < 5) return -1;
+    return static_cast<int>(std::string_view("STOP\n").copy(bytes, 5));
+  };
+  if (!AwaitStopCommand(watcher, closed, poll, receive) || reads != 1) return EXIT_FAILURE;
+  if (AwaitStopCommand(watcher, closed, poll, receive) || polls != 3 || reads != 1) return EXIT_FAILURE;
+  // Shutdown can also happen between a readiness signal and receive.
+  closing = false;
+  const auto closing_poll = [&]() { closing = true; return 1; };
+  if (AwaitStopCommand(watcher, closed, closing_poll, receive) || reads != 1) return EXIT_FAILURE;
   return EXIT_SUCCESS;
 }

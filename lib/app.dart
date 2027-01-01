@@ -138,7 +138,7 @@ class _EntranceState extends State<Entrance> {
     }
     // Вход пропал, пока открыт другой экран: возвращаемся к коду.
     if (controller.booted && !controller.signedIn) Navigator.of(context).popUntil((route) => route.isFirst);
-    if (controller.replacementCode != null && !_asking) unawaited(_replace());
+    if (controller.signedIn && controller.replacementCode != null && !_asking) unawaited(_replace());
   }
 
   void _pass(AppController controller) {
@@ -160,14 +160,22 @@ class _EntranceState extends State<Entrance> {
   }
 
   Future<void> _replace() async {
-    _asking = true;
     final controller = widget.controller, strings = Strings.of(controller.language);
-    final agreed = await ask(context, title: strings.replaceTitle, text: strings.replaceText, yes: strings.replaceYes, no: strings.cancel);
-    _asking = false;
-    if (agreed) {
-      await controller.replaceAccount();
-    } else {
-      controller.dropReplacement();
+    if (!mounted || !controller.signedIn || controller.replacementCode == null || _asking) return;
+    final intent = controller.replacementIntent;
+    _asking = true;
+    try {
+      final agreed = await ask(context, title: strings.replaceTitle, text: strings.replaceText, yes: strings.replaceYes, no: strings.cancel);
+      if (!mounted) return;
+      if (agreed) {
+        await controller.replaceAccount(intent);
+      } else {
+        controller.dropReplacement(intent);
+      }
+    } finally {
+      _asking = false;
+      // A new link received during the first modal has its own consent.
+      if (mounted && controller.signedIn && controller.replacementCode != null) unawaited(_replace());
     }
   }
 

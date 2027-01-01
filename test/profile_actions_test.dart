@@ -92,6 +92,25 @@ void main() {
     await t.pumpWidget(const SizedBox());
     b.controller.dispose();
   });
+  for (final state in ['disabled', 'device_limit']) {
+    testWidgets('$state unlimited account hides the synthetic end date', (t) async {
+      _viewport(t);
+      final b = Bench();
+      final session = jsonDecode(b.vault.values['session']!) as Map<String, dynamic>;
+      (session['account'] as Map)
+        ..['unlimited'] = true
+        ..['state'] = state
+        ..['expires_at'] = DateTime.utc(2099, 12, 31).millisecondsSinceEpoch ~/ 1000;
+      b.vault.values['session'] = jsonEncode(session);
+      b.server.on('/fixture-token-1', [const NetworkFailure()]);
+      await _profile(t, b);
+      expect(find.descendant(of: find.byType(AccountCard), matching: find.text(ru.unlimited)), findsOneWidget);
+      expect(find.descendant(of: find.byType(AccountCard), matching: find.textContaining('2099')), findsNothing);
+      expect(find.text(ru.renew), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      b.controller.dispose();
+    });
+  }
   testWidgets('copy sends only the immutable shown redacted report to the local clipboard', (t) async {
     _viewport(t);
     final b = Bench(), c = b.controller;

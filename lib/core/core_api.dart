@@ -18,7 +18,7 @@ abstract interface class CoreControl {
   /// Ждёт, пока ядро начнёт отвечать. `false`: за отведённое время не ответило.
   Future<bool> ready();
 
-  /// Меняет маршрут на ходу. `false`: в запущенном ядре такого профиля нет, нужен перезапуск.
+  /// Меняет маршрут на ходу. `false`: ядро отказало в выборе; [SelectorUncertain]: нет ответа о записи.
   Future<bool> select(String group, String tag);
 
   /// Задержка полного пути через профиль. `null`: маршрут не ответил.
@@ -27,6 +27,12 @@ abstract interface class CoreControl {
   /// Скорость раз в секунду. Поток заканчивается вместе с ядром.
   Stream<Traffic> traffic();
   void close();
+}
+
+/// A timed-out or interrupted mutation is not a negative acknowledgement.
+/// The old request may still change the native selector after the Dart Future ends.
+class SelectorUncertain implements Exception {
+  const SelectorUncertain();
 }
 
 /// Один и тот же код служит Android и Windows: ядро отвечает на локальном порту с одноразовым ключом.
@@ -86,7 +92,8 @@ class CoreApi implements CoreControl {
       final (status, _) = await _call('PUT', ['proxies', group], body: {'name': tag});
       return status == HttpStatus.noContent;
     } on Exception {
-      return false;
+      // Future.timeout does not cancel the underlying server-side PUT.
+      throw const SelectorUncertain();
     }
   }
 

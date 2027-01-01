@@ -163,6 +163,10 @@ class AppController extends ChangeNotifier {
   String? _routeTag;
   Future<bool>? _readiness;
   Future<bool> _selectorTail = Future.value(false);
+  // Selector uncertainty belongs to this native tunnel, not to a Dart
+  // request or CoreApi instance. Only confirmed OFF clears it.
+  bool _selectorUncertain = false;
+  (int, int, Object)? _selectorFlight;
 
   /// Обновление, которое уже идёт, и вход, для которого оно началось.
   (int, Future<bool>)? _asking;
@@ -211,7 +215,7 @@ class AppController extends ChangeNotifier {
   /// Independent of the last catalogue ping, which may have been measured without a tunnel.
   RoutePhase get routePhase {
     if (link != LinkState.on) return RoutePhase.none;
-    if (!hasAccess) return RoutePhase.unavailable;
+    if (!hasAccess || _selectorUncertain) return RoutePhase.unavailable;
     if (_routeTag != selected?.tag) return RoutePhase.checking;
     final checked = _routeCheckedAt;
     final age = checked == null ? null : _clock().difference(checked);
@@ -232,6 +236,8 @@ class AppController extends ChangeNotifier {
 
   /// Код из ссылки при уже выполненном входе: заменять аккаунт без вопроса нельзя.
   String? replacementCode;
+  int _replacementIntent = 0;
+  int get replacementIntent => _replacementIntent;
 
   final ValueNotifier<Traffic> traffic = ValueNotifier(Traffic.none);
   final ValueNotifier<Map<String, Ping>> pings = ValueNotifier(const {});
@@ -441,6 +447,8 @@ class AppController extends ChangeNotifier {
     final code = loginCodeFromLink(link);
     if (code == null) return;
     if (signedIn) {
+      if (replacementCode == code) return;
+      ++_replacementIntent;
       replacementCode = code;
     } else {
       offeredCode = code;
@@ -448,7 +456,8 @@ class AppController extends ChangeNotifier {
     _changed();
   }
 
-  void dropReplacement() {
+  void dropReplacement(int intent) {
+    if (intent != _replacementIntent) return;
     replacementCode = null;
     _changed();
   }
@@ -495,10 +504,10 @@ class AppController extends ChangeNotifier {
     return _ownsAccount(epoch, session.subscriptionUrl) ? null : const LoginFailure(LoginError.server);
   }
 
-  Future<LoginFailure?> replaceAccount() async {
+  Future<LoginFailure?> replaceAccount(int replacementIntent) async {
     final code = replacementCode;
-    dropReplacement();
-    if (code == null) return null;
+    if (code == null || replacementIntent != _replacementIntent || !signedIn) return null;
+    dropReplacement(replacementIntent);
     final intent = _loginIntent + 1;
     final failure = await login(code);
     if (failure != null && _ownsLogin(intent) && !_settings.logoutPending) _tell(NoticeCode.replaceFailed, bad: true);
@@ -513,6 +522,9 @@ class AppController extends ChangeNotifier {
   Future<bool> _clearAccount({bool quiet = false}) {
     if (_signingOut != null) return _signingOut!;
     final epoch = ++_accountEpoch;
+    // A confirmation for a previous signed-in account cannot survive its removal.
+    ++_replacementIntent;
+    replacementCode = null;
     _pendingForgetEpoch = null; // Account cleanup now owns Stop + Forget.
     _restartOwner = null;
     _restartAgain = false;
@@ -816,6 +828,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _start(int run, TunnelMode mode) async {
+    var nativeStartRequested = false;
     try {
       if (!await engine.prepare(mode)) throw const EngineException(EngineFailure.permission);
       if (run != _run) return;
@@ -837,6 +850,7 @@ class AppController extends ChangeNotifier {
       _control = control;
       activeMode = mode;
       journal.add('Соединение: режим ${mode.name}, ${profile.title}');
+      nativeStartRequested = true;
       await engine.start(
         StartRequest(
           config: buildCoreConfig(
@@ -865,6 +879,17 @@ class AppController extends ChangeNotifier {
       journal.add('Соединение не установлено: ${error.failure.name}');
       _off();
       _tellFailure(error.failure);
+    } on Exception {
+      if (run != _run || _gone) return;
+      journal.add('Не удалось запустить соединение');
+      if (nativeStartRequested) {
+        // The bridge threw without a typed preflight failure. Stop and wait
+        // for native cleanup rather than assuming the tunnel is already OFF.
+        if (await disconnect() && !_gone && link == LinkState.off) _tellFailure(EngineFailure.coreFailed);
+      } else {
+        _off();
+        _tellFailure(EngineFailure.coreFailed);
+      }
     }
   }
 
@@ -1025,6 +1050,10 @@ class AppController extends ChangeNotifier {
   /// Looking up that existing handle never starts another tunnel. Windows retains the
   /// same helper channel across its native retry and has no attach endpoint.
   Future<void> _useControl({bool refresh = false}) async {
+    if (_selectorUncertain) {
+      _phase(RoutePhase.unavailable, selected?.tag);
+      return;
+    }
     var control = _control;
     if (refresh || control == null) {
       if (_core != null) _dropCore();
@@ -1082,6 +1111,14 @@ class AppController extends ChangeNotifier {
     if (!signedIn || _gone || _quitting || link != LinkState.on) return;
     if (!hasAccess) {
       await _stopForNoAccess();
+      return;
+    }
+    if (_selectorUncertain) {
+      if (explicit) {
+        await _restartForConfiguration();
+      } else {
+        _phase(RoutePhase.unavailable, selected?.tag);
+      }
       return;
     }
     if (explicit && _legacyWithoutCatalogue && _runningRevision == null && _profiles != null && _control != null) {
@@ -1168,7 +1205,7 @@ class AppController extends ChangeNotifier {
 
   bool _current(int epoch, CoreControl core, String? tag) {
     // Check the operation's owner first: an old callback must never stop a newer tunnel.
-    if (_gone || _quitting || !signedIn || epoch != _probeEpoch || !identical(core, _core) ||
+    if (_gone || _quitting || !signedIn || _selectorUncertain || epoch != _probeEpoch || !identical(core, _core) ||
         link != LinkState.on || selected?.tag != tag) {
       return false;
     }
@@ -1187,12 +1224,29 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Serialize selector writes, not route probes. Even if an old native write takes longer,
-  /// the latest selected route is applied last. Discard its predecessor's late probe entirely.
+  void _markSelectorUncertain(int run, int owner) {
+    if (_gone || _quitting || run != _run || owner != _accountEpoch ||
+        (link != LinkState.on && link != LinkState.connecting)) {
+      return;
+    }
+    if (_selectorUncertain) return;
+    _selectorUncertain = true;
+    _appliedTag = null;
+    ++_probeEpoch;
+    if (link == LinkState.on) _phase(RoutePhase.unavailable, selected?.tag);
+  }
+
+  /// Serialize selector writes, not route probes. A transport timeout can end
+  /// the Future before the native write ends: do not certify another route in
+  /// that same native session after such an uncertain mutation.
   Future<void> _synchronize(CoreControl core, {bool restartOnMissing = false}) async {
     if (_gone || _quitting || !signedIn || !identical(core, _core) || link != LinkState.on) return;
     if (!hasAccess) {
       await _stopForNoAccess();
+      return;
+    }
+    if (_selectorUncertain) {
+      _phase(RoutePhase.unavailable, selected?.tag);
       return;
     }
     if (!_runningMatches) {
@@ -1218,6 +1272,8 @@ class AppController extends ChangeNotifier {
     _followSpeed(core);
     final write = _selectorTail.then((_) async {
       if (!_current(epoch, core, tag)) return false;
+      final flight = (_run, _accountEpoch, Object());
+      _selectorFlight = flight;
       try {
         final applied = await core.select(group, tag);
         if (applied && _current(epoch, core, tag)) {
@@ -1235,8 +1291,15 @@ class AppController extends ChangeNotifier {
           }
         }
         return applied;
+      } on SelectorUncertain {
+        // The initiating probe epoch may already be stale because the user
+        // selected another route. The native session is still the same owner.
+        _markSelectorUncertain(flight.$1, flight.$2);
+        return false;
       } on Exception {
         return false;
+      } finally {
+        if (identical(_selectorFlight?.$3, flight.$3)) _selectorFlight = null;
       }
     });
     _selectorTail = write;
@@ -1285,6 +1348,14 @@ class AppController extends ChangeNotifier {
   }
 
   void _dropCore() {
+    final flight = _selectorFlight;
+    if (flight != null && flight.$1 == _run && flight.$2 == _accountEpoch &&
+        (link == LinkState.on || link == LinkState.connecting)) {
+      // Reacquiring the Dart control does not prove an in-flight mutation of
+      // the same native plan has finished. Preserve the barrier until OFF.
+      _selectorUncertain = true;
+    }
+    _selectorFlight = null;
     _attachmentEpoch++;
     _probeEpoch++;
     _routePhase = RoutePhase.none;
@@ -1310,6 +1381,7 @@ class AppController extends ChangeNotifier {
     _localStartRun = null;
     _patience?.cancel();
     _dropCore();
+    _selectorUncertain = false;
     _control = null;
     _runningRevision = null;
     _legacyWithoutCatalogue = false;

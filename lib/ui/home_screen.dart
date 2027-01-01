@@ -143,6 +143,7 @@ PowerButton _power(
     state: controller.link,
     label: label,
     onTap: action,
+    stopAction: controller.link != LinkState.off || controller.awaitingStopAck,
     frame: frame,
     reconnecting: controller.reconnecting,
     verified: controller.routeVerified,

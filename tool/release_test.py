@@ -320,6 +320,37 @@ esac
         self.assertIn('L"--restore-proxy", true) != "ok"', runner)
         self.assertIn("FILE_ATTRIBUTE_REPARSE_POINT", runner)
 
+    def test_android_notification_stop_persists_opt_out_before_off(self):
+        # Source contract for the Android-only service: the notification and
+        # system callbacks never travel through the MethodChannel stop wrapper.
+        service = (release.ROOT / "android/app/src/main/kotlin/app/stormgate/client/TunnelService.kt").read_text("utf-8")
+        self.assertRegex(service, r"ACTION_STOP -> \{\s*close\(null\)")
+        close = service.split("private fun close(failure: String?)", 1)[1].split("override fun onRevoke()", 1)[0]
+        self.assertIn("val first = shuttingDown.compareAndSet(false, true)", close)
+        self.assertLess(close.index("shuttingDown.compareAndSet"), close.index("setWanted(this, false)"))
+        worker = close.split("Tunnel.set(Phase.stopping)", 1)[1]
+        self.assertIn("val optedOut = !optOutRequested.get() || persistWantedOff(this)", worker)
+        self.assertLess(worker.index("persistWantedOff(this)"), worker.index("Tunnel.set(Phase.off"))
+        self.assertIn('failure = if (optedOut) failure else "coreFailed"', worker)
+        self.assertIn("if (disableRecovery && !persistWantedOff(this))", close.split("Tunnel.set(Phase.stopping)", 1)[0])
+        self.assertRegex(service, r"fun persistWantedOff\(context: Context\): Boolean = runCatching \{\s*state\(context\)\.edit\(\)\.putBoolean\(WANTED, false\)\.commit\(\)\s*\}\.getOrDefault\(false\)")
+
+    def test_helper_exit_deadline_never_leaks_its_one_use_argument(self):
+        import try_helper
+
+        class IdleProcess:
+            def wait(self, timeout):
+                self.timeout = timeout
+                raise subprocess.TimeoutExpired(["helper", "fixture-private-argument"], timeout)
+
+        session = try_helper.Session.__new__(try_helper.Session)
+        session.process = IdleProcess()
+        # Mock only a process waiting for exit; no registry, socket or VPN.
+        with self.assertRaises(SystemExit) as caught:
+            session.finished((0, "", "", ""))
+        self.assertEqual(session.process.timeout, 15)
+        self.assertNotIn("fixture-private-argument", str(caught.exception))
+
     def test_native_protocol_fixture_is_in_windows_ci(self):
         workflow = (release.ROOT / ".github/workflows/build.yml").read_text("utf-8")
         windows = workflow_job(workflow, "windows")

@@ -94,7 +94,9 @@ class AccountCard extends StatelessWidget {
       _ when !open => (strings.expired, Ice.bad),
       _ => (strings.active, Ice.ok),
     };
-    final until = fill(strings.until, {'date': formatDate(account.expiresAt, russian: controller.russian)});
+    final until = account.unlimited
+        ? strings.unlimited
+        : fill(strings.until, {'date': formatDate(account.expiresAt, russian: controller.russian)});
     return Panel(
       padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
       child: Column(

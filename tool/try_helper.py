@@ -79,7 +79,12 @@ class Session:
         expect(proxy_state()[:2] == (1, f"127.0.0.1:{self.proxy}"), "системный прокси указывает на ядро")
 
     def finished(self, before: tuple[int, str, str, str]) -> None:
-        self.process.wait(15)
+        # STOPPED must be terminal even while the client keeps its socket
+        # open. Keep the same deadline; do not hide a watcher hang via drop().
+        try:
+            self.process.wait(15)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Helper did not exit within 15 seconds after cleanup") from None
         for _ in range(50):
             if not listens(self.control) and not listens(self.proxy):
                 break

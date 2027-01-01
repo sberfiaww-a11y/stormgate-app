@@ -36,6 +36,7 @@ class TunnelService : VpnService(), CommandServerHandler {
     private var core: CommandServer? = null
     private var tunnel: ParcelFileDescriptor? = null
     private val shuttingDown = AtomicBoolean(false)
+    private val optOutRequested = AtomicBoolean(false)
 
     /** Безопасный запуск задачи в рабочем потоке: не падает, если служба уже закрывается. */
     private fun runWorker(task: () -> Unit) {
@@ -139,8 +140,16 @@ class TunnelService : VpnService(), CommandServerHandler {
     private fun close(failure: String?) {
         // Respect explicit Stop, revoked consent, and a denied VPN permission
         // even if the worker is already closing due to another error.
-        if (failure == null || failure == "revoked" || failure == "permission") setWanted(this, false)
-        if (!shuttingDown.compareAndSet(false, true)) return
+        val disableRecovery = failure == null || failure == "revoked" || failure == "permission"
+        if (disableRecovery) optOutRequested.set(true)
+        val first = shuttingDown.compareAndSet(false, true)
+        if (disableRecovery) setWanted(this, false)
+        if (!first) {
+            // Stop can be requested while an earlier error is already closing.
+            // The worker may have reached its last step, so persist here too.
+            if (disableRecovery && !persistWantedOff(this)) Tunnel.log("Recovery opt-out was not saved")
+            return
+        }
         Tunnel.set(Phase.stopping)
         runWorker {
             // Адаптер закрывается первым: трафик сразу возвращается в обычную сеть и не ждёт остановки ядра.
@@ -152,8 +161,13 @@ class TunnelService : VpnService(), CommandServerHandler {
                 runCatching { running.close() }
             }
             core = null
+            // The notification owns a Stop path too: it has no Dart callback.
+            // Commit the opt-out after the queued writer and before completion.
+            // On storage failure close the live tunnel but report the failure.
+            val optedOut = !optOutRequested.get() || persistWantedOff(this)
+            if (!optedOut) Tunnel.log("Recovery opt-out was not saved")
             Tunnel.onMain {
-                Tunnel.set(Phase.off, failure = failure)
+                Tunnel.set(Phase.off, failure = if (optedOut) failure else "coreFailed")
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -279,7 +293,7 @@ class TunnelService : VpnService(), CommandServerHandler {
             // Confirm the opt-out after native cleanup, not before a worker
             // finishing an earlier start could re-enable it.
             setWanted(context, false)
-            fun finished() = done(state(context).edit().putBoolean(WANTED, false).commit())
+            fun finished() = done(persistWantedOff(context))
             if (Tunnel.phase == Phase.off) return finished()
             context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_STOP))
             Tunnel.whenOff { finished() }
@@ -319,6 +333,9 @@ class TunnelService : VpnService(), CommandServerHandler {
         private fun state(context: Context) = context.getSharedPreferences(STATE, Context.MODE_PRIVATE)
         private fun wanted(context: Context) = state(context).getBoolean(WANTED, false)
         private fun setWanted(context: Context, value: Boolean) = state(context).edit().putBoolean(WANTED, value).apply()
+        private fun persistWantedOff(context: Context): Boolean = runCatching {
+            state(context).edit().putBoolean(WANTED, false).commit()
+        }.getOrDefault(false)
 
         private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
     }

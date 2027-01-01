@@ -75,3 +75,21 @@ class StopCommandReader {
   std::string prefix_;
   bool overflow_ = false;
 };
+
+// Poll with a bounded interval rather than leaving an uncancellable recv
+// outstanding across final acknowledgement. A readable socket has only one
+// reader, so receive is called only when data/EOF is ready.
+template <typename Closing, typename Poll, typename Receive>
+bool AwaitStopCommand(StopCommandReader& commands, Closing closing, Poll poll, Receive receive) {
+  char buffer[64];
+  while (!closing()) {
+    const int ready = poll();
+    if (ready < 0) return false;
+    if (ready == 0) continue;
+    if (closing()) return false;
+    const int got = receive(buffer, static_cast<int>(sizeof(buffer)));
+    if (got <= 0) return false;
+    if (commands.Consume(std::string_view(buffer, static_cast<std::size_t>(got)))) return true;
+  }
+  return false;
+}
