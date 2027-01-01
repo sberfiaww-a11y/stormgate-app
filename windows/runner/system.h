@@ -26,6 +26,10 @@ bool PrepareUserRemoval();
 // Возвращает прежний прокси, если прошлый раз завершился сбоем.
 void RepairProxy();
 
+// Confirm absence of the owned helper and restore only StormGate's own
+// saved proxy snapshot. Never terminate a process by name or PID.
+bool RecoverStoppedProxy();
+
 // Привязывает ссылки stormgate:// и запись автозапуска к этому файлу: переносную версию могли переместить.
 void RegisterApp();
 

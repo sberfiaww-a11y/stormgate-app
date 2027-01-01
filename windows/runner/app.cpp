@@ -367,6 +367,13 @@ void App::Answer(const Call& call, Result result) {
     }
   } else if (name == "launch") {
     Launch(argument, std::move(result));
+  } else if (name == "recoverStop") {
+    const HWND window = window_;
+    const std::shared_ptr<flutter::MethodResult<Value>> reply = std::move(result);
+    std::thread([window, reply]() {
+      const bool recovered = RecoverStoppedProxy();
+      Post(window, [reply, recovered]() { reply->Success(Value(recovered)); });
+    }).detach();
   } else if (name == "tray") {
     Describe(argument);
     result->Success();

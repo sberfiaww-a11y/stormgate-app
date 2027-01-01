@@ -19,6 +19,35 @@ bool EnableProxyTransaction(Recover recover, Backup backup, Modify modify) {
   return false;
 }
 
+// Restore only the exact proxy we wrote. If the user has replaced or
+// disabled it, keep their choice. If its server is still ours but other
+// fields differ or a legacy snapshot lacks those fields, fail closed.
+enum class ProxyRestoreDecision { kRestore, kKeepUserChoice, kUnconfirmed };
+
+inline ProxyRestoreDecision DecideProxyRestore(bool sameServer, bool proxyEnabled, bool snapshotPresent,
+                                               bool sameFlags, bool sameBypass, bool sameScript) {
+  if (!sameServer || !proxyEnabled) return ProxyRestoreDecision::kKeepUserChoice;
+  return snapshotPresent && sameFlags && sameBypass && sameScript
+      ? ProxyRestoreDecision::kRestore : ProxyRestoreDecision::kUnconfirmed;
+}
+
+// Finish the owned core before touching the saved user proxy. STOPPED is
+// evidence of both operations; on a failed restore, keep the backup and
+// retry only cleanup, never start a fresh core.
+template <typename StopCore, typename Restore, typename Send>
+bool ConfirmStop(bool tun, const std::string& failure, StopCore stop, Restore restore, Send send) {
+  if (!stop()) {
+    send("STOP_UNCONFIRMED core");
+    return false;
+  }
+  if (!tun && !restore()) {
+    send("STOP_UNCONFIRMED proxy");
+    return false;
+  }
+  send(failure.empty() ? "STOPPED" : "STOPPED " + failure);
+  return true;
+}
+
 // TCP preserves bytes, not message boundaries. Accept STOP only as a complete
 // line, even if split across multiple recv calls. Bound retained data.
 class StopCommandReader {

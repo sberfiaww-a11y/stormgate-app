@@ -206,8 +206,12 @@ std::string LaunchHelper(HWND owner, bool elevated, const std::wstring& argument
   return ::GetLastError() == ERROR_CANCELLED ? "declined" : "failed";
 }
 
+bool RecoverStoppedProxy() {
+  return CoreAbsent() && LaunchHelper(nullptr, false, L"--restore-proxy", true) == "ok" && CoreAbsent();
+}
+
 void RepairProxy() {
-  if (!ReadText(HKEY_CURRENT_USER, kSavedProxy, L"Ours").empty()) LaunchHelper(nullptr, false, L"--restore-proxy", true);
+  if (!ReadText(HKEY_CURRENT_USER, kSavedProxy, L"Ours").empty()) (void)RecoverStoppedProxy();
 }
 
 bool PrepareUserRemoval() {

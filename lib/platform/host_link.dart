@@ -16,7 +16,8 @@ class HostLink {
 
   final Socket _socket;
 
-  /// Строки помощника: `STARTED`, `RETRY n`, `LOG текст`, `FAILED причина`, `STOPPED`.
+  /// Строки помощника: `STARTED`, `RETRY n`, `LOG текст`, preflight `FAILED причина`,
+  /// `STOPPED [причина]` (cleanup confirmed), `STOP_UNCONFIRMED причина`.
   final Stream<String> lines;
 
   /// Ждёт помощника. `null`: за отведённое время он не пришёл.

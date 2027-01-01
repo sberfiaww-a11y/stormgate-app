@@ -90,12 +90,13 @@ std::wstring OwnPath() {
 
 bool Forget();
 
-bool Save(const ProxySettings& settings, const std::wstring& ours) {
+bool Save(const ProxySettings& settings, const std::wstring& ours, const std::wstring& oursBypass) {
   HKEY key = nullptr;
   if (::RegCreateKeyExW(HKEY_CURRENT_USER, kSaved, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
   const bool saved = ::RegSetValueExW(key, L"Flags", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&settings.flags), sizeof(DWORD)) == ERROR_SUCCESS &&
                      WriteText(key, L"Server", settings.server) && WriteText(key, L"Bypass", settings.bypass) &&
-                     WriteText(key, L"Script", settings.script) && WriteText(key, L"Ours", ours);
+                     WriteText(key, L"Script", settings.script) && WriteText(key, L"OursBypass", oursBypass) &&
+                     WriteText(key, L"Ours", ours);
   ::RegCloseKey(key);
   if (!saved) {
     Forget();  // Apply has not run; this is a new, incomplete backup.
@@ -124,7 +125,7 @@ bool EnableProxy(const std::wstring& server, const std::wstring& bypass) {
       RestoreProxy,
       [&]() {
         ProxySettings before;
-        return Query(&before) && Save(before, server);
+        return Query(&before) && Save(before, server, bypass);
       },
       [&]() {
         ProxySettings ours;
@@ -142,8 +143,15 @@ bool RestoreProxy() {
   if (found != ERROR_SUCCESS || ours.empty()) return false;
   ProxySettings now;
   if (!Query(&now)) return false;  // Keep the original backup for a later retry.
-  // Человек мог сам сменить прокси, пока приложение работало. Его выбор не трогаем.
-  if (now.server == ours) {
+  // The user's replacement/disabled proxy is never overwritten. The same
+  // server with changed flags, bypass or PAC is ambiguous; retain the saved
+  // snapshot and do not claim restoration. Legacy snapshots lack OursBypass.
+  std::wstring oursBypass;
+  const bool snapshotPresent = ReadText(HKEY_CURRENT_USER, kSaved, L"OursBypass", &oursBypass) == ERROR_SUCCESS;
+  const auto decision = DecideProxyRestore(now.server == ours, (now.flags & PROXY_TYPE_PROXY) != 0, snapshotPresent,
+      now.flags == (PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY), now.bypass == oursBypass, now.script.empty());
+  if (decision == ProxyRestoreDecision::kUnconfirmed) return false;
+  if (decision == ProxyRestoreDecision::kRestore) {
     ProxySettings before;
     DWORD size = sizeof(DWORD);
     if (::RegGetValueW(HKEY_CURRENT_USER, kSaved, L"Flags", RRF_RT_REG_DWORD, nullptr, &before.flags, &size) != ERROR_SUCCESS ||

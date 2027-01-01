@@ -2,7 +2,7 @@
 //
 // Приложение запускает помощника с правами администратора для режима TUN или без них для системного прокси и ждёт его
 // на локальном порту. Дальше они говорят строками:
-//   помощник → приложение: HELLO ключ, LOG текст, STARTED, RETRY номер, FAILED причина, STOPPED
+//   помощник → приложение: HELLO ключ, LOG текст, STARTED, RETRY номер, FAILED причина (preflight), STOPPED [причина], STOP_UNCONFIRMED причина
 //   приложение → помощник: длина конфигурации, сама конфигурация, STOP
 //
 // Канал служит и сигналом жизни. Приложение закрылось или упало, соединение разорвалось, и помощник сам останавливает
@@ -18,6 +18,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <iterator>
 #include <mutex>
@@ -172,14 +173,14 @@ class Link {
     return Read(config->data(), size);
   }
 
-  // Возвращается, когда приложение попросило остановиться или исчезло.
-  void WaitForStop() {
+  // true: complete STOP; false: EOF/error. Keep the socket open so another
+  // STOP can retry a failed cleanup without ever launching a new core.
+  bool WaitForStop() {
     char buffer[64];
-    StopCommandReader reader;
     while (true) {
       const int got = ::recv(socket_, buffer, static_cast<int>(sizeof(buffer)), 0);
-      if (got <= 0) return;
-      if (reader.Consume(std::string_view(buffer, static_cast<size_t>(got)))) return;
+      if (got <= 0) return false;
+      if (commands_.Consume(std::string_view(buffer, static_cast<size_t>(got)))) return true;
     }
   }
 
@@ -198,6 +199,7 @@ class Link {
 
   SOCKET socket_ = INVALID_SOCKET;
   std::mutex writing_;
+  StopCommandReader commands_;
 };
 
 // ---------- файл ядра ----------
@@ -224,10 +226,18 @@ class Core {
   Core(const std::wstring& path, const std::string& config, Link* link) : path_(path), config_(config), link_(link) {}
   Core(const Core&) = delete;
   Core& operator=(const Core&) = delete;
-  ~Core() { Stop(); }
+  ~Core() {
+    if (!Stop()) {
+      // Last resort on channel loss. The job owns only the process created
+      // here, never an unrelated process found by name or PID.
+      job_.Close();
+      if (process_.Valid()) ::WaitForSingleObject(process_.Get(), INFINITE);
+      if (reader_.joinable()) reader_.join();
+    }
+  }
 
   bool Start() {
-    Stop();
+    if (!Stop()) return false;
     job_ = Handle(::CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -275,12 +285,21 @@ class Core {
     return true;
   }
 
-  void Stop() {
+  bool Stop() {
     if (job_.Valid()) ::TerminateJobObject(job_.Get(), 0);
-    if (process_.Valid()) ::WaitForSingleObject(process_.Get(), 5000);
+    // A failed wait is not proof of exit. Retain the owned handles for retry.
+    if (process_.Valid() && ::WaitForSingleObject(process_.Get(), 5000) != WAIT_OBJECT_0) return false;
+    // The owned job may include descendants. Do not acknowledge cleanup
+    // before Windows reports that none of them is active.
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting = {};
+    if (job_.Valid() &&
+        (!::QueryInformationJobObject(job_.Get(), JobObjectBasicAccountingInformation,
+                                     &accounting, sizeof(accounting), nullptr) ||
+         accounting.ActiveProcesses != 0)) return false;
     if (reader_.joinable()) reader_.join();
     process_.Close();
     job_.Close();
+    return true;
   }
 
   HANDLE Process() const { return process_.Get(); }
@@ -368,35 +387,31 @@ std::wstring Bypass(bool lan) {
 }
 
 // Держит ядро до просьбы остановиться. Упавшее ядро поднимает снова, без второго запроса прав.
-void Run(const Options& options, const std::wstring& path, const std::string& config, Link* link, HANDLE stop) {
-  Core core(path, config, link);
+std::string Run(const Options& options, Core& core, Link* link, HANDLE stop) {
   size_t failures = 0;
   // Ядро, которое ни разу не заработало, вряд ли оживёт с пятой попытки: человек узнаёт об этом сразу.
   size_t patience = 2;
   while (true) {
+    if (::WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) return "";
     Outcome outcome = core.Start() ? WaitUntilReady(core, options, stop) : Outcome::kDied;
     if (outcome == Outcome::kReady) {
       if (!options.tun && !EnableProxy(L"127.0.0.1:" + std::to_wstring(options.proxy), Bypass(options.lan))) {
-        link->Say("FAILED proxy");
-        return;
+        return "proxy";
       }
       link->Say("STARTED");
       patience = std::size(kPauses);
       const HANDLE events[] = {stop, core.Process()};
       outcome = ::WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 ? Outcome::kStopped : Outcome::kDied;
-      // Без ядра прокси указывал бы в пустоту, и страницы не открывались бы вовсе.
-      if (!options.tun) RestoreProxy();
       if (core.Uptime() > kSteady) failures = 0;
     }
-    if (outcome == Outcome::kStopped) return;
-    core.Stop();
-    if (failures >= patience) {
-      link->Say("FAILED core-start");
-      return;
-    }
+    if (outcome == Outcome::kStopped) return "";
+    // Never restart after unconfirmed exit or a failed restoration.
+    if (!core.Stop()) return "core-stop";
+    if (!options.tun && !RestoreProxy()) return "proxy";
+    if (failures >= patience) return "core-start";
     const DWORD pause = kPauses[failures++];
     link->Say("RETRY " + std::to_string(failures));
-    if (::WaitForSingleObject(stop, pause) == WAIT_OBJECT_0) return;
+    if (::WaitForSingleObject(stop, pause) == WAIT_OBJECT_0) return "";
   }
 }
 
@@ -410,39 +425,64 @@ int Check() {
   return config.size() <= kConfigLimit && SafeConfig(config) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-int Serve(const Options& options) {
+int Serve(const Options& options, Handle* presence) {
   Link link;
   if (!link.Open(options.port, options.token)) return EXIT_FAILURE;
   std::string config;
   if (!link.ReadConfig(&config)) return EXIT_FAILURE;
 
   if (!SafeConfig(config)) {
+    // No core or proxy was touched; release before the terminal response.
+    presence->Close();
     link.Say("FAILED core-config");
     return EXIT_FAILURE;
   }
   if (options.tun && !Elevated()) {
+    presence->Close();
     link.Say("FAILED rights");
     return EXIT_FAILURE;
   }
   const std::wstring path = OwnFolder() + L"\\core\\sing-box.exe";
   Handle held;
   if (!HoldCore(path, &held)) {
+    presence->Close();
     link.Say("FAILED core-file");
     return EXIT_FAILURE;
   }
   const Handle stop(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
-  if (!stop.Valid()) return EXIT_FAILURE;
-  std::thread watcher([&link, &stop]() {
-    link.WaitForStop();
+  const Handle retry(::CreateEventW(nullptr, FALSE, FALSE, nullptr));
+  if (!stop.Valid() || !retry.Valid()) return EXIT_FAILURE;
+  std::atomic<bool> disconnected(false);
+  std::thread watcher([&]() {
+    while (link.WaitForStop()) {
+      ::SetEvent(stop.Get());
+      ::SetEvent(retry.Get());
+    }
+    disconnected.store(true);
     ::SetEvent(stop.Get());
+    ::SetEvent(retry.Get());
   });
-  Run(options, path, config, &link, stop.Get());
-  if (!options.tun) RestoreProxy();
+  Core core(path, config, &link);
+  const std::string failure = Run(options, core, &link, stop.Get());
   std::fill(config.begin(), config.end(), '\0');
-  link.Say("STOPPED");
+  bool confirmed = false;
+  do {
+    ::ResetEvent(retry.Get());
+    confirmed = ConfirmStop(options.tun, failure, [&]() { return core.Stop(); }, RestoreProxy,
+                            [&](const std::string& line) {
+      // Once STOPPED is selected, the owned job and proxy are already
+      // cleaned up. No next launch should race the old helper's socket exit.
+      if (line == "STOPPED" || line.rfind("STOPPED ", 0) == 0) presence->Close();
+      return link.Say(line);
+    });
+    if (confirmed || disconnected.load()) break;
+    // STOP_UNCONFIRMED: remain attached and wait for another STOP. EOF
+    // releases the wait too; a failed proxy restore retains its backup.
+    if (::WaitForSingleObject(retry.Get(), INFINITE) != WAIT_OBJECT_0) break;
+  } while (true);
   link.Shut();
   watcher.join();
-  return EXIT_SUCCESS;
+  return confirmed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 }  // namespace
@@ -450,16 +490,18 @@ int Serve(const Options& options) {
 int APIENTRY wWinMain(HINSTANCE, HINSTANCE, wchar_t*, int) {
   ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
   const Options options = ReadOptions();
-  if (options.restore) {
-    return RestoreProxy() ? EXIT_SUCCESS : EXIT_FAILURE;
-  }
   if (options.check) return Check();
-  if (options.port == 0 || options.control == 0 || options.token.size() < 32 || (!options.tun && options.proxy == 0)) return EXIT_FAILURE;
-  // По этому имени установщик узнаёт, что файлы ещё заняты. Windows освободит его вместе с процессом.
-  const Handle presence(::CreateMutexW(nullptr, FALSE, L"Local\\StormGate.Core"));
+  if (!options.restore && (options.port == 0 || options.control == 0 ||
+      options.token.size() < 32 || (!options.tun && options.proxy == 0))) return EXIT_FAILURE;
+  // Neither a new runner nor offline recovery may touch the proxy while a
+  // different helper still owns the core. Release the marker only after
+  // certified cleanup/preflight failure or finally on process exit.
+  Handle presence(::CreateMutexW(nullptr, FALSE, L"Local\\StormGate.Core"));
+  if (!presence.Valid() || ::GetLastError() == ERROR_ALREADY_EXISTS) return EXIT_FAILURE;
+  if (options.restore) return RestoreProxy() ? EXIT_SUCCESS : EXIT_FAILURE;
   WSADATA data = {};
   if (::WSAStartup(MAKEWORD(2, 2), &data) != 0) return EXIT_FAILURE;
-  const int result = Serve(options);
+  const int result = Serve(options, &presence);
   ::WSACleanup();
   return result;
 }
