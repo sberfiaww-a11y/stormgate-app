@@ -253,6 +253,7 @@ class Strings {
       NoticeCode.revoked: 'Соединение отключила система или другое приложение',
       NoticeCode.coreMissing: 'Файл сетевого ядра не найден. Переустановите приложение.',
       NoticeCode.coreFailed: 'Не удалось подключиться. Попробуйте ещё раз.',
+      NoticeCode.stopUnconfirmed: 'Не удалось подтвердить отключение. Попробуйте ещё раз.',
       NoticeCode.afterReconnect: 'Настройка подействует после переподключения',
       NoticeCode.notSaved: 'Не удалось сохранить данные входа. После перезапуска понадобится новый код.',
       NoticeCode.routeNotSaved: 'Не удалось сохранить выбранную локацию для восстановления соединения.',
@@ -382,6 +383,7 @@ class Strings {
       NoticeCode.revoked: 'The system or another app turned the connection off',
       NoticeCode.coreMissing: 'The network core file is missing. Reinstall the app.',
       NoticeCode.coreFailed: 'Could not connect. Please try again.',
+      NoticeCode.stopUnconfirmed: 'Disconnect was not confirmed. Please try again.',
       NoticeCode.afterReconnect: 'The setting applies after you reconnect',
       NoticeCode.notSaved: 'Could not save the sign-in data. You will need a new code after a restart.',
       NoticeCode.routeNotSaved: 'Could not save the selected route for connection recovery.',
@@ -443,6 +445,7 @@ extension ScreenCopy on Strings {
   String get hintReconnect => say('Соединение прервалось, пробуем снова', 'The connection dropped, trying again');
   String get error => say('Не удалось подключиться', 'Could not connect');
   String get interrupted => say('Соединение прервано', 'Connection ended');
+  String get stopUnknown => say('Нет ответа', 'No response');
   String get retry => say('Повторить', 'Try again');
 
   /// Что случилось и что делать. Общую причину дополняет совет: название сбоя уже стоит заголовком.

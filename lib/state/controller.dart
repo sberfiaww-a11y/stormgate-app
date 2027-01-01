@@ -62,6 +62,7 @@ enum NoticeCode {
   revoked,
   coreMissing,
   coreFailed,
+  stopUnconfirmed,
   afterReconnect,
   notSaved,
   routeNotSaved,
@@ -191,7 +192,9 @@ class AppController extends ChangeNotifier {
   bool booted = false;
   BootStage bootStage = BootStage.device;
   Future<void>? _opening;
-  Future<void>? _stopping;
+  Future<bool>? _stopping;
+  bool _stopUnconfirmed = false;
+  bool get canRetryStop => link == LinkState.stopping && _stopUnconfirmed;
   Future<void>? _leaving;
   bool _quitting = false;
   bool refreshing = false;
@@ -318,6 +321,10 @@ class AppController extends ChangeNotifier {
                   setVisible(false);
                 case EngineCommand.quit:
                   unawaited(quit());
+                case EngineCommand.connect:
+                  if (booted && !_quitting) unawaited(connect());
+                case EngineCommand.disconnect:
+                  if (booted && !_quitting) unawaited(disconnect());
                 case EngineCommand.toggle:
                   if (booted && !_quitting) unawaited(toggle());
               }
@@ -527,7 +534,7 @@ class AppController extends ChangeNotifier {
         if (_device?.system == CoreSystem.android && link == LinkState.off) {
           await engine.stop(); // Native service may still own a tunnel not yet observed by Dart.
         } else {
-          await disconnect();
+          if (!await disconnect()) throw const EngineException(EngineFailure.coreFailed);
         }
         await engine.forget();
         nativeClean.complete(true);
@@ -699,20 +706,16 @@ class AppController extends ChangeNotifier {
     _restartAgain = false;
     ++_run; // Cancel in-flight starts and automatic restarts.
     _nativeRestoreAllowed = false;
-    final previous = link;
     if (link == LinkState.on) _phase(RoutePhase.unavailable, selected?.tag);
     try {
       if (link != LinkState.off) {
-        await disconnect();
+        if (!await disconnect()) return false;
       } else if (_device?.system == CoreSystem.android) {
         await engine.stop();
       }
       await engine.forget();
       return true;
     } on Exception {
-      // Stop could have failed before native state changed. Keep disconnect
-      // available, but never show an acknowledged route for denied access.
-      if (link == LinkState.stopping) link = previous == LinkState.on ? LinkState.on : LinkState.connecting;
       linkProblem = NoticeCode.coreFailed;
       _phase(RoutePhase.unavailable, selected?.tag);
       _tell(NoticeCode.coreFailed, bad: true);
@@ -722,7 +725,7 @@ class AppController extends ChangeNotifier {
 
   // ---------------- соединение ----------------
   Future<void> toggle() async {
-    if (!booted || _quitting || link == LinkState.stopping) return;
+    if (!booted || _quitting || (link == LinkState.stopping && !canRetryStop)) return;
     if (link == LinkState.off) {
       await connect();
     } else {
@@ -824,23 +827,42 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect() {
+  Future<bool> disconnect() {
     _nativeRestoreAllowed = false;
-    if (link == LinkState.off) return Future.value();
+    if (link == LinkState.off) return Future.value(true);
     if (_restartPending && _stopping != null) ++_run; // An explicit Stop wins over automatic restart.
     return _stopping ??= _disconnect().whenComplete(() => _stopping = null);
   }
 
-  Future<void> _disconnect() async {
+  Future<bool> _disconnect() async {
     _run++;
+    _stopUnconfirmed = false;
+    if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
     link = LinkState.stopping;
     reconnecting = false;
     _changed();
     unawaited(_describe());
-    await engine.stop();
+    try {
+      await engine.stop().timeout(const Duration(seconds: 15));
+    } on Exception {
+      // An error is not evidence of OFF (nor of a still-healthy ON).
+      // A late native OFF remains authoritative. Do not start a replacement.
+      if (!_gone && link == LinkState.stopping) {
+        _stopUnconfirmed = true;
+        linkProblem = NoticeCode.stopUnconfirmed;
+        _tell(NoticeCode.stopUnconfirmed, bad: true);
+        _changed();
+        unawaited(_describe());
+      } else if (!_gone && link == LinkState.off) {
+        // Native cleanup may already have finished but failed to persist opt-out.
+        _tell(NoticeCode.notSaved, bad: true);
+      }
+      return false;
+    }
     // Служба сообщит об остановке событием. Если соединение не успело начаться, события не будет.
     await Future<void>.delayed(Duration.zero);
     if (link == LinkState.stopping) _off();
+    return true;
   }
 
   void _heard(EngineEvent event) {
@@ -1047,7 +1069,7 @@ class AppController extends ChangeNotifier {
     int? startRun;
     _restartOwner = accountEpoch;
     try {
-      await disconnect();
+      if (!await disconnect()) return;
       if (!_ownsAccount(accountEpoch, subscription) || _run != stopRun || link != LinkState.off) return;
       reconnecting = true;
       startRun = _run + 1;
@@ -1196,6 +1218,8 @@ class AppController extends ChangeNotifier {
   }
 
   void _off() {
+    _stopUnconfirmed = false;
+    if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
     _localStartRun = null;
     _patience?.cancel();
     _dropCore();
@@ -1350,6 +1374,8 @@ class AppController extends ChangeNotifier {
       labels: {
         ...labels,
         'on': ?pending,
+        if (canRetryStop && labels['stopUnknown'] != null) 'stopping': labels['stopUnknown']!,
+        'retryStop': '$canRetryStop',
         'state': link.name, // Native on must still allow disconnect while the route is pending.
         'ready': '${booted && !_quitting}',
         'signedIn': '$signedIn',

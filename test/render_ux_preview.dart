@@ -175,6 +175,18 @@ class Preview {
         await connect();
         engine.emit(const EngineEvent(LinkState.connecting));
         await settle();
+      case 'stop-unconfirmed':
+        await connect();
+        await run(() async {
+          final failed = engine.holdStop = Completer<void>();
+          final stopping = controller.disconnect();
+          failed.completeError(PlatformException(code: 'coreFailed'));
+          expect(await stopping, isFalse);
+          engine.holdStop = null;
+        });
+        await settle(const Duration(seconds: 6));
+        expect(find.text(Strings.of(controller.language).stopUnknown), findsWidgets);
+        expect(find.text(Strings.of(controller.language).retry), findsWidgets);
       case 'stopping':
         await connect();
         engine.emit(const EngineEvent(LinkState.stopping));
@@ -301,7 +313,7 @@ void main() {
 
   for (final day in [false, true]) {
     final look = day ? 'day' : 'night';
-    for (final state in ['off', 'connecting', 'checking', 'unavailable', 'on', 'reconnecting', 'stopping', 'problem', 'silent']) {
+    for (final state in ['off', 'connecting', 'checking', 'unavailable', 'on', 'reconnecting', 'stopping', 'stop-unconfirmed', 'problem', 'silent']) {
       scene('phone-$look-$state', (tester) async {
         final preview = await Preview.open(
           tester,
@@ -314,7 +326,7 @@ void main() {
         await preview.close();
       });
     }
-    for (final state in ['off', 'checking', 'on', 'problem']) {
+    for (final state in ['off', 'checking', 'on', 'stop-unconfirmed', 'problem']) {
       scene('small-$look-$state', (tester) async {
         final preview = await Preview.open(tester, 'small-$look-$state', size: small, day: day);
         await preview.reach(state);

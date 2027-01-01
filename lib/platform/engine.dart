@@ -67,7 +67,7 @@ class RunningTunnel {
 }
 
 /// Действия, которые приходят не с экрана приложения: значок в трее и уведомление.
-enum EngineCommand { toggle, quit, shown, hidden }
+enum EngineCommand { toggle, connect, disconnect, quit, shown, hidden }
 
 class DeviceInfo {
   const DeviceInfo({required this.id, required this.system, required this.version, required this.model, required this.dataDir});

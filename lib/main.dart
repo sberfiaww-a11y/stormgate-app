@@ -48,6 +48,7 @@ Future<void> _open() async {
             'off': strings.stateOff,
             'connecting': strings.stateConnecting,
             'stopping': strings.stateStopping,
+            'stopUnknown': strings.stopUnknown,
           };
         };
   runApp(StormGateApp(controller: controller));

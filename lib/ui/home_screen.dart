@@ -92,6 +92,7 @@ String? _accessLink(AppController controller) {
     LinkState.off => (strings.stateOff, strings.hintOff),
     LinkState.connecting when controller.reconnecting => (strings.reconnect, strings.hintReconnect),
     LinkState.connecting => (strings.stateConnecting, strings.hintConnecting),
+    LinkState.stopping when controller.canRetryStop => (strings.stopUnknown, strings.problemNote(NoticeCode.stopUnconfirmed)),
     LinkState.stopping => (strings.stateStopping, ''),
     LinkState.on when controller.routeSilent => (strings.stateSilent, proxy ? strings.proxyRouteSilentNote : strings.hintSilent),
     LinkState.on when controller.routePhase == RoutePhase.unavailable => (
@@ -123,13 +124,17 @@ PowerButton _power(
     LinkState.off when controller.linkProblem != null => strings.retry,
     LinkState.off => strings.connect,
     LinkState.connecting => strings.cancel,
+    LinkState.stopping when controller.canRetryStop => strings.retry,
     LinkState.on || LinkState.stopping => strings.disconnect,
   };
   final VoidCallback? action = switch (controller.link) {
+    LinkState.stopping when controller.canRetryStop => () => unawaited(controller.disconnect()),
     LinkState.stopping => null,
+    // The rendered action stays a stop if OFF arrives before the tap.
+    LinkState.on || LinkState.connecting => () => unawaited(controller.disconnect()),
     LinkState.off when shut && url != null => () => unawaited(controller.open(url)),
     LinkState.off when shut => controller.refreshing ? null : () => unawaited(controller.refresh()),
-    _ => () => unawaited(controller.toggle()),
+    LinkState.off => () => unawaited(controller.connect()),
   };
   return PowerButton(
     state: controller.link,

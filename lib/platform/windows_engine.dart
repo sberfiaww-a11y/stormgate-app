@@ -50,6 +50,10 @@ class WindowsEngine implements VpnEngine {
     switch (call.method) {
       case 'link':
         _links.add('${call.arguments}');
+      case 'connect':
+        _commands.add(EngineCommand.connect);
+      case 'disconnect':
+        _commands.add(EngineCommand.disconnect);
       case 'toggle':
         _commands.add(EngineCommand.toggle);
       case 'quit':

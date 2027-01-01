@@ -311,12 +311,14 @@ void App::Leave() {
 void App::FromTray(UINT event, int x, int y) {
   if (event == NIN_SELECT || event == NIN_KEYSELECT) Show();
   if (event != WM_CONTEXTMENU) return;
+  // Preserve the displayed action through the nested popup message loop.
+  const bool was_stop = busy_;
   switch (tray_.Ask(x, y)) {
     case TrayChoice::kOpen:
       Show();
       break;
     case TrayChoice::kToggle:
-      if (!leaving_ && toggle_enabled_) Tell("toggle", std::wstring());
+      if (!leaving_ && toggle_enabled_) Tell(was_stop ? "disconnect" : "connect", std::wstring());
       break;
     case TrayChoice::kQuit:
       Leave();
@@ -444,7 +446,7 @@ void App::Describe(const Value* arguments) {
       appearance == L"night" ? std::optional<bool>(false) : std::nullopt;
   PaintFrame(window_, appearance_);
   const bool ready = Text(Find(arguments, "ready")) == L"true";
-  toggle_enabled_ = ready && !leaving_ && state != L"stopping" &&
+  toggle_enabled_ = ready && !leaving_ && (state != L"stopping" || Text(Find(arguments, "retryStop")) == L"true") &&
       (busy_ || Text(Find(arguments, "signedIn")) == L"true");
   const bool claims_verified = running && Text(Find(arguments, "route")) == L"verified";
   proof_checked_at_ = Text(Find(arguments, "routeCheckedAt"));
