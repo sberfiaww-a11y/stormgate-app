@@ -22,3 +22,9 @@ dev_dependencies:
 flutter:
   assets:
     - LICENSE
+    - fonts/OFL.txt
+  fonts:
+    # Переменный шрифт: одна начертательная ось толщины и ось остроты SHRP.
+    - family: Geologica
+      fonts:
+        - asset: fonts/Geologica-StormGate.ttf

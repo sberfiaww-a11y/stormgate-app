@@ -16,7 +16,7 @@ import 'state/controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  LicenseRegistry.addLicense(_coreLicense);
+  LicenseRegistry.addLicense(_bundledLicenses);
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   await _open();
 }
@@ -52,9 +52,10 @@ Future<void> _open() async {
   }
 }
 
-/// Ядро входит в сборку отдельно от пакетов Dart, поэтому его лицензию добавляем сами.
-Stream<LicenseEntry> _coreLicense() async* {
+/// Ядро и шрифт входят в сборку отдельно от пакетов Dart, поэтому их лицензии добавляем сами.
+Stream<LicenseEntry> _bundledLicenses() async* {
   yield LicenseEntryWithLineBreaks(const ['sing-box', 'StormGate'], await rootBundle.loadString('LICENSE'));
+  yield LicenseEntryWithLineBreaks(const ['Geologica'], await rootBundle.loadString('fonts/OFL.txt'));
 }
 
 /// То же правило, что на сервере: русский для языков, где его понимают, иначе английский.

@@ -14,6 +14,8 @@ class Session {
   /// Продление и вход ведут в бота. Параметр нужен, чтобы бот ответил и тому, кто его давно запускал.
   String get renewUrl => botUrl.isEmpty ? '' : '$botUrl?start=app_renew';
 
+  String get devicesUrl => botUrl.isEmpty ? '' : '$botUrl?start=app_devices';
+
   static Session? parse(Object? json) {
     if (json is! Map) return null;
     final url = Uri.tryParse('${json['subscription_url'] ?? ''}');
@@ -41,10 +43,10 @@ class Session {
       Session(subscriptionUrl: subscriptionUrl, account: account, botUrl: botUrl, supportUrl: supportUrl);
 
   String encode() => jsonEncode({
-        'subscription_url': '$subscriptionUrl',
-        'account': account.toJson(),
-        'links': {'bot': botUrl, 'support': supportUrl},
-      });
+    'subscription_url': '$subscriptionUrl',
+    'account': account.toJson(),
+    'links': {'bot': botUrl, 'support': supportUrl},
+  });
 
   /// Открываем только https: ссылка приходит с сервера, но попадает в системный обработчик адресов.
   static String _link(Object? value) {

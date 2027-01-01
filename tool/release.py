@@ -55,7 +55,7 @@ def defines(env, version: str) -> tuple[dict[str, str], list[str]]:
     api, bot = env.get("API_BASE", "").strip(), env.get("BOT_USERNAME", "").strip().removeprefix("@")
     manifest = env.get("UPDATE_MANIFEST", "").strip() or (f"{repository}/releases/latest/download/latest.json" if repository else "")
     source = env.get("SOURCE_URL", "").strip() or repository
-    winter = env.get("SEASON_WINTER", "").strip().lower() or "true"
+    winter = env.get("SEASON_WINTER", "").strip().lower() or "false"
     if winter not in ("true", "false"):
         raise Problem("SEASON_WINTER: допустимы true и false")
     if bot and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", bot):

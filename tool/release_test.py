@@ -55,6 +55,10 @@ class ReleaseTest(unittest.TestCase):
             "SOURCE_URL": "https://github.com/example/app", "SEASON_WINTER": "false"})
         self.assertEqual(release.defines({}, "1.2.3")[1], ["API_BASE", "BOT_USERNAME", "SOURCE_URL"])
 
+    def test_season_is_opt_in(self):
+        self.assertEqual(release.defines({}, "1.2.3")[0]["SEASON_WINTER"], "false")
+        self.assertEqual(release.defines({"SEASON_WINTER": "true"}, "1.2.3")[0]["SEASON_WINTER"], "true")
+
     def test_wrong_settings_stop_the_build(self):
         for name, value in (("API_BASE", "http://sub.example.com"), ("API_BASE", "https://sub.example.com/token"),
                             ("BOT_USERNAME", "https://t.me/example_bot"), ("SEASON_WINTER", "1"), ("SOURCE_URL", "example.com")):

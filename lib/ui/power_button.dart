@@ -1,79 +1,87 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui' as ui;
 
-import 'package:flutter/physics.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../core/core_api.dart';
 import '../platform/engine.dart';
+import 'controls.dart';
+import 'gate.dart';
 import 'theme.dart';
 
-/// Главная кнопка. Жемчужная, пока нужно действие. Во время подключения её ледяной ореол дышит и по кольцу бежит свет.
-/// С включённым соединением она становится тёмным стеклом в спокойном изумрудном сиянии.
+/// Ворота и есть кнопка подключения.
 ///
-/// Всё движение рисует один холст: дерево виджетов в кадре не перестраивается.
+/// Нажать можно и на сами створки, и на кнопку под ними: это одно действие. Подпись, фокус, Enter и пробел принадлежат
+/// кнопке, поэтому для чтения вслух и клавиатуры управление здесь одно. Где стоит сцена, а где кнопка, решает [builder].
 class PowerButton extends StatefulWidget {
-  const PowerButton({super.key, required this.state, required this.label, required this.onTap, this.size = 236});
+  const PowerButton({
+    super.key,
+    required this.state,
+    required this.label,
+    required this.onTap,
+    required this.frame,
+    required this.builder,
+    this.reconnecting = false,
+    this.problem = false,
+    this.dormant = false,
+    this.look,
+    this.traffic,
+  });
 
   final LinkState state;
+
+  /// Что произойдёт при нажатии.
   final String label;
+
+  /// `null`: сейчас нажать нельзя.
   final VoidCallback? onTap;
-  final double size;
+  final GateFrame frame;
+  final Widget Function(BuildContext context, Widget gate, Widget action) builder;
+  final bool reconnecting, problem;
+
+  /// Доступ закончился: щель едва светится, пока подписку не продлят.
+  final bool dormant;
+
+  /// По умолчанию жемчужной становится кнопка, которая ведёт вперёд: «Подключить» и «Повторить».
+  final ButtonLook? look;
+  final ValueListenable<Traffic>? traffic;
+
+  GatePose get pose =>
+      dormant && state == LinkState.off ? GatePose.dormant : GatePose.of(state, reconnecting: reconnecting, problem: problem);
 
   @override
   State<PowerButton> createState() => _PowerButtonState();
 }
 
-class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin {
-  /// Нажатие: 1 в покое, меньше под пальцем.
-  late final AnimationController _press = AnimationController.unbounded(vsync: this, value: 1);
-
-  /// 0: отключено, 1: подключено.
-  late final AnimationController _glow = AnimationController.unbounded(vsync: this, value: _glowTarget);
-
-  /// 0…1: насколько видны бегущий свет и дыхание.
-  late final AnimationController _work = AnimationController(vsync: this, duration: Motion.calm, value: _working ? 1 : 0);
-  late final AnimationController _turn = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
-  bool _still = false;
-  bool _focused = false;
-
-  bool get _working => widget.state == LinkState.connecting || widget.state == LinkState.stopping;
-  double get _glowTarget => widget.state == LinkState.on ? 1 : 0;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _still = Motion.reduced(context);
-    _breathe();
-  }
+class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStateMixin {
+  /// Палец или указатель на воротах: щель становится ярче сразу, ещё до ответа движка.
+  late final AnimationController _touch = AnimationController(vsync: this, duration: Motion.release);
+  bool _over = false;
+  bool _pressed = false;
 
   @override
   void didUpdateWidget(PowerButton old) {
     super.didUpdateWidget(old);
-    if (old.state == widget.state) return;
-    if (_still) {
-      _glow.value = _glowTarget;
-      _work.value = _working ? 1 : 0;
-    } else {
-      unawaited(_glow.animateWith(SpringSimulation(Motion.glow, _glow.value, _glowTarget, _glow.velocity)));
-      unawaited(_work.animateTo(_working ? 1 : 0, curve: Motion.ease));
+    if (old.state != widget.state && widget.state == LinkState.on) unawaited(HapticFeedback.mediumImpact());
+    if (old.onTap != null && widget.onTap == null) _lean(over: false, pressed: false);
+  }
+
+  void _lean({bool? over, bool? pressed}) {
+    _over = over ?? _over;
+    _pressed = pressed ?? _pressed;
+    final target = widget.onTap == null
+        ? 0.0
+        : _pressed
+        ? 1.0
+        : _over
+        ? 0.45
+        : 0.0;
+    if (Motion.reduced(context)) {
+      _touch.value = target;
+    } else if (_touch.value != target) {
+      unawaited(_touch.animateTo(target, curve: Curves.easeOut));
     }
-    _breathe();
-    if (widget.state == LinkState.on) unawaited(HapticFeedback.mediumImpact());
-  }
-
-  /// Ореол дышит, пока соединение включается или выключается. В остальное время кнопка неподвижна: открытый экран
-  /// не тратит заряд на то, чего не видно.
-  void _breathe() {
-    final moving = !_still && _working;
-    if (moving && !_turn.isAnimating) unawaited(_turn.repeat());
-    if (!moving && _turn.isAnimating) _turn.stop();
-  }
-
-  void _lean(double target) {
-    if (_still) return;
-    unawaited(_press.animateWith(SpringSimulation(Motion.button, _press.value, target, _press.velocity)));
   }
 
   void _tap() {
@@ -83,174 +91,45 @@ class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin
 
   @override
   void dispose() {
-    _press.dispose();
-    _glow.dispose();
-    _work.dispose();
-    _turn.dispose();
+    _touch.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        container: true,
-        button: true,
-        enabled: widget.onTap != null,
-        label: widget.label,
-        excludeSemantics: true,
-        onTap: widget.onTap == null ? null : _tap,
-        child: FocusableActionDetector(
-          enabled: widget.onTap != null,
-          mouseCursor: SystemMouseCursors.click,
-          actions: {
-            ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
-              _tap();
-              return null;
-            }),
-          },
-          onShowFocusHighlight: (focused) {
-            if (mounted) setState(() => _focused = focused);
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTapDown: (_) => _lean(0.93),
-            onTapUp: (_) => _lean(1),
-            onTapCancel: () => _lean(1),
-            onTap: widget.onTap == null ? null : _tap,
-            child: RepaintBoundary(
-              child: CustomPaint(
-                size: Size.square(widget.size),
-                painter: _PowerPainter(press: _press, glow: _glow, work: _work, turn: _turn, focused: _focused),
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    final gate = SizedBox.fromSize(
+      size: widget.frame.size,
+      child: Stack(
+        children: [
+          GateScene(frame: widget.frame, pose: widget.pose, touch: _touch, traffic: widget.traffic),
+          Positioned.fromRect(
+            rect: widget.frame.touch,
+            child: MouseRegion(
+              cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+              onEnter: (_) => _lean(over: true),
+              onExit: (_) => _lean(over: false),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTapDown: enabled ? (_) => _lean(pressed: true) : null,
+                onTapUp: enabled ? (_) => _lean(pressed: false) : null,
+                onTapCancel: enabled ? () => _lean(pressed: false) : null,
+                onTap: enabled ? _tap : null,
               ),
             ),
           ),
-        ),
-      );
-}
-
-class _PowerPainter extends CustomPainter {
-  _PowerPainter({required this.press, required this.glow, required this.work, required this.turn, required this.focused})
-      : super(repaint: Listenable.merge([press, glow, work, turn]));
-
-  final Animation<double> press;
-  final Animation<double> glow;
-  final Animation<double> work;
-  final Animation<double> turn;
-  final bool focused;
-
-  static const Color _emerald = Color(0xFF5EE0C0); // изумруд с каплей льда
-
-  static Color _mix(Color a, Color b, double t) => Color.lerp(a, b, t.clamp(0.0, 1.0))!;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final on = glow.value.clamp(0.0, 1.0);
-    final busy = work.value;
-    final breath = 0.5 - 0.5 * math.cos(turn.value * 2 * math.pi);
-    final radius = size.width * 0.33 * press.value;
-    final light = _mix(Ice.cyan, _emerald, on);
-
-    // Ореол.
-    final strength = 0.16 + busy * (0.10 + 0.26 * breath) + on * (0.20 + 0.05 * breath);
-    final reach = radius * (1.42 + 0.10 * busy * breath + 0.05 * on);
-    canvas.drawCircle(
-      center,
-      reach,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          center,
-          reach,
-          [light.withValues(alpha: strength), light.withValues(alpha: strength * 0.45), light.withValues(alpha: 0)],
-          [radius / reach * 0.86, radius / reach * 1.12, 1],
-        ),
+        ],
+      ),
     );
-
-    // Кольцо: тонкое в покое, цветное при соединении.
-    final ring = radius * 1.17;
-    canvas.drawCircle(
-      center,
-      ring,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
-        ..color = _mix(Ice.edge, _emerald.withValues(alpha: 0.6), on),
+    final forward = widget.state == LinkState.off;
+    final action = IceButton(
+      text: widget.label,
+      look: widget.look ?? (forward ? ButtonLook.pearl : ButtonLook.tone),
+      haptic: false,
+      onTap: enabled ? _tap : null,
+      onTouch: ({required hovered, required pressed}) => _lean(over: hovered, pressed: pressed),
     );
-    if (busy > 0.01) {
-      final start = turn.value * 4 * math.pi;
-      final arc = Rect.fromCircle(center: center, radius: ring);
-      canvas.drawArc(
-        arc,
-        start,
-        1.9,
-        false,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.6
-          ..strokeCap = StrokeCap.round
-          ..shader = SweepGradient(
-            colors: [Ice.ice.withValues(alpha: 0), Ice.pearlTop.withValues(alpha: busy)],
-            stops: const [0, 0.302],
-            transform: GradientRotation(start),
-          ).createShader(arc),
-      );
-    }
-
-    // Диск: жемчуг переходит в ночное стекло.
-    final disc = Rect.fromCircle(center: center, radius: radius);
-    canvas
-      ..drawCircle(
-        center + Offset(0, radius * 0.10),
-        radius,
-        Paint()
-          ..color = const Color(0x80000000)
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.18),
-      )
-      ..drawCircle(
-        center,
-        radius,
-        Paint()
-          ..shader = ui.Gradient.linear(
-            disc.topCenter,
-            disc.bottomCenter,
-            [_mix(Ice.pearlTop, const Color(0xFF1B2A3C), on), _mix(Ice.pearlLow, const Color(0xFF090F18), on)],
-          ),
-      )
-      ..drawCircle(
-        center,
-        radius - 0.6,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..shader = ui.Gradient.linear(
-            disc.topCenter,
-            disc.bottomCenter,
-            [_mix(Ice.pearlTop, const Color(0x99D7FBEF), on), _mix(const Color(0x33BFD9F2), const Color(0x1434D399), on)],
-          ),
-      );
-
-    // Знак включения.
-    final arm = radius * 0.30;
-    final glyph = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = radius * 0.075
-      ..strokeCap = StrokeCap.round
-      ..color = _mix(Ice.onPearl, Ice.mint, on);
-    canvas
-      ..drawArc(Rect.fromCircle(center: center + Offset(0, arm * 0.08), radius: arm), -math.pi / 2 + 0.72, 2 * math.pi - 1.44, false, glyph)
-      ..drawLine(center + Offset(0, -arm * 1.12), center + Offset(0, -arm * 0.08), glyph);
-
-    if (focused) {
-      canvas.drawCircle(
-        center,
-        radius + 5,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..color = Ice.cyan,
-      );
-    }
+    return widget.builder(context, gate, action);
   }
-
-  @override
-  bool shouldRepaint(_PowerPainter old) => old.focused != focused;
 }

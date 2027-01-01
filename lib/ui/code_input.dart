@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core/login_code.dart';
+import 'controls.dart';
 import 'theme.dart';
 
 /// Шесть ячеек кода. Ввод принимает одно невидимое поле под ними: так работают системная клавиатура, вставка целиком,
@@ -18,6 +19,7 @@ class CodeInput extends StatefulWidget {
     required this.onFilled,
     this.failed = false,
     this.enabled = true,
+    this.well = false,
   });
 
   final TextEditingController controller;
@@ -28,6 +30,9 @@ class CodeInput extends StatefulWidget {
   final ValueChanged<String> onFilled;
   final bool failed;
   final bool enabled;
+
+  /// Поле стоит на панели, а не на стене: пустые ячейки углублены.
+  final bool well;
 
   @override
   State<CodeInput> createState() => _CodeInputState();
@@ -107,6 +112,7 @@ class _CodeInputState extends State<CodeInput> with SingleTickerProviderStateMix
                     sign: place < text.length ? text[place] : '',
                     active: widget.focusNode.hasFocus && place == math.min(text.length, loginCodeLength - 1),
                     failed: widget.failed,
+                    well: widget.well,
                   ),
                 ),
               ],
@@ -152,43 +158,49 @@ class CodeFormatter extends TextInputFormatter {
 }
 
 class _Cell extends StatelessWidget {
-  const _Cell({required this.sign, required this.active, required this.failed});
+  const _Cell({required this.sign, required this.active, required this.failed, required this.well});
 
   final String sign;
   final bool active;
   final bool failed;
+  final bool well;
 
   @override
-  Widget build(BuildContext context) => AnimatedContainer(
-        duration: Motion.quick,
-        curve: Motion.ease,
-        height: 60,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(15),
-          color: failed ? const Color(0x1AFDA4AF) : Ice.well,
-          border: Border.all(
-            color: failed
-                ? const Color(0x80FDA4AF)
-                : active
-                    ? Ice.cyan
-                    : sign.isEmpty
-                        ? Ice.toneEdge
-                        : Ice.edgeHigh,
-            width: active ? 1.6 : 1,
-          ),
-          boxShadow: active && !failed ? const [BoxShadow(color: Color(0x337DD3FC), blurRadius: 18)] : null,
+  Widget build(BuildContext context) => CustomPaint(
+    foregroundPainter: active && !failed ? FocusRing(Ice.accent.onSurface(context), 13) : null,
+    child: AnimatedContainer(
+      duration: Motion.of(context, Motion.quick),
+      curve: Motion.ease,
+      height: 60,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: (failed
+                ? Ice.badTone
+                : sign.isNotEmpty
+                ? Ice.raise
+                : well
+                ? Ice.well
+                : Ice.glass)
+            .onSurface(context),
+      ),
+      child: AnimatedSwitcher(
+        duration: Motion.of(context, Motion.release),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeOut,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: Tween<double>(begin: 0.86, end: 1).animate(animation), child: child),
         ),
-        child: AnimatedSwitcher(
-          duration: Motion.release,
-          switchInCurve: Motion.spring,
-          switchOutCurve: Curves.easeOut,
-          transitionBuilder: (child, animation) => ScaleTransition(scale: Tween<double>(begin: 0.5, end: 1).animate(animation), child: child),
+        child: FittedBox(
+          key: ValueKey(sign),
+          fit: BoxFit.scaleDown,
           child: Text(
             sign,
-            key: ValueKey(sign),
-            style: Font.display.copyWith(fontSize: 26, letterSpacing: 0, color: failed ? Ice.badInk : Ice.text),
+            style: Font.display.copyWith(fontSize: 27, letterSpacing: 0, color: (failed ? Ice.bad : Ice.text).onSurface(context)),
           ),
         ),
-      );
+      ),
+    ),
+  );
 }

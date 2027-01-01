@@ -20,6 +20,11 @@ import '../platform/engine.dart';
 import '../platform/host_link.dart';
 import '../platform/vault.dart';
 
+class DiagnosticSnapshot {
+  const DiagnosticSnapshot._(this.text);
+  final String text;
+}
+
 enum PingState { unknown, measuring, reached, silent }
 
 class Ping {
@@ -80,12 +85,12 @@ class AppController extends ChangeNotifier {
     DateTime Function() clock = DateTime.now,
     this._port = freePort,
     this.settle = const Duration(seconds: 3),
-  })  : _auth = AuthApi(http, apiBase),
-        _subscriptions = SubscriptionApi(http),
-        _updates = UpdateApi(http, manifest),
-        _coreFor = core,
-        _clock = clock,
-        journal = Journal(clock: clock);
+  }) : _auth = AuthApi(http, apiBase),
+       _subscriptions = SubscriptionApi(http),
+       _updates = UpdateApi(http, manifest),
+       _coreFor = core,
+       _clock = clock,
+       journal = Journal(clock: clock);
 
   final VpnEngine engine;
   final Vault vault;
@@ -121,6 +126,7 @@ class AppController extends ChangeNotifier {
 
   /// Номер попытки соединения. Ответ, который пришёл после отмены, узнаётся по устаревшему номеру.
   int _run = 0;
+  int _probeEpoch = 0;
 
   /// Обновление, которое уже идёт, и вход, для которого оно началось.
   (Session, Future<bool>)? _asking;
@@ -134,6 +140,8 @@ class AppController extends ChangeNotifier {
 
   /// Туннель включён, но выбранный маршрут не отвечает.
   bool routeSilent = false;
+  bool reconnecting = false;
+  NoticeCode? linkProblem;
   UpdateInfo? update;
 
   /// Код из ссылки, пока открыт экран входа.
@@ -293,9 +301,11 @@ class AppController extends ChangeNotifier {
   Future<void> signOut({bool quiet = false}) async {
     await disconnect();
     _session = null;
+    linkProblem = null;
+    reconnecting = false;
     _profiles = null;
     pings.value = const {};
-    _settings = _settings.copyWith(selected: '');
+    _settings = _settings.copyWith(selected: '', favorites: {}, recent: [], pinned: '', lastConnected: '');
     await vault.clear();
     await engine.forget();
     await _store?.save(_settings);
@@ -391,6 +401,7 @@ class AppController extends ChangeNotifier {
   Future<void> connect() async {
     if (link != LinkState.off || !signedIn) return;
     final run = ++_run;
+    linkProblem = null;
     link = LinkState.connecting;
     routeSilent = false;
     _changed();
@@ -401,6 +412,7 @@ class AppController extends ChangeNotifier {
     }
     final obstacle = _obstacle();
     if (obstacle != null) {
+      linkProblem = obstacle;
       _off();
       _tell(obstacle, bad: true);
       return;
@@ -409,6 +421,7 @@ class AppController extends ChangeNotifier {
     // Запрос прав администратора может ждать ответа долго, остальное занимает секунды.
     _patience = Timer(const Duration(minutes: 3), () {
       if (run == _run && link == LinkState.connecting) {
+        linkProblem = NoticeCode.coreFailed;
         unawaited(disconnect());
         _tell(NoticeCode.coreFailed, bad: true);
       }
@@ -432,26 +445,30 @@ class AppController extends ChangeNotifier {
     try {
       if (!await engine.prepare(mode)) throw const EngineException(EngineFailure.permission);
       if (run != _run) return;
-      final control = _control = ControlPort(await _port(), randomKey());
+      final control = ControlPort(await _port(), randomKey());
       final proxyPort = mode == TunnelMode.proxy ? await _port() : null;
+      if (run != _run || _gone) return;
+      _control = control;
       activeMode = mode;
       journal.add('Соединение: режим ${mode.name}, ${profile.title}');
-      await engine.start(StartRequest(
-        config: buildCoreConfig(
-          profiles: profiles,
-          selected: profile.tag,
+      await engine.start(
+        StartRequest(
+          config: buildCoreConfig(
+            profiles: profiles,
+            selected: profile.tag,
+            mode: mode,
+            system: _device!.system,
+            lanDirect: _settings.lanDirect,
+            control: control,
+            proxyPort: proxyPort,
+          ),
           mode: mode,
-          system: _device!.system,
-          lanDirect: _settings.lanDirect,
           control: control,
+          title: profile.title,
+          lanDirect: _settings.lanDirect,
           proxyPort: proxyPort,
         ),
-        mode: mode,
-        control: control,
-        title: profile.title,
-        lanDirect: _settings.lanDirect,
-        proxyPort: proxyPort,
-      ));
+      );
     } on EngineException catch (error) {
       if (run != _run) return;
       if (error.failure == EngineFailure.declined && mode == TunnelMode.tun && engine.modes.contains(TunnelMode.proxy)) {
@@ -468,6 +485,7 @@ class AppController extends ChangeNotifier {
     if (link == LinkState.off) return;
     _run++;
     link = LinkState.stopping;
+    reconnecting = false;
     _changed();
     await engine.stop();
     // Служба сообщит об остановке событием. Если соединение не успело начаться, события не будет.
@@ -481,7 +499,9 @@ class AppController extends ChangeNotifier {
         unawaited(_opened(event));
       case LinkState.connecting:
         if (link == LinkState.stopping) return;
+        if (link == LinkState.on) reconnecting = true;
         _dropCore();
+        since = null;
         link = LinkState.connecting;
         _changed();
         unawaited(_describe());
@@ -499,12 +519,16 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _opened(EngineEvent event) async {
-    if (link == LinkState.stopping) return;
-    final control = _control ??= (await engine.attach())?.control;
-    if (control == null) return;
+    if (_gone || !signedIn || link == LinkState.stopping || (link == LinkState.off && _control == null)) return;
+    final attempt = _run;
+    final control = _control ?? (await engine.attach())?.control;
+    if (_gone || !signedIn || attempt != _run || link == LinkState.stopping || control == null) return;
+    _control = control;
     _patience?.cancel();
     _dropCore();
     link = LinkState.on;
+    reconnecting = false;
+    linkProblem = null;
     since = event.since ?? _clock();
     activeMode ??= engine.modes.first;
     journal.add('Соединение установлено');
@@ -526,20 +550,27 @@ class AppController extends ChangeNotifier {
 
   /// Включённый туннель ещё не означает работающий маршрут: спрашиваем проверочный адрес через выбранный профиль.
   Future<void> _checkRoute(CoreControl core) async {
+    final epoch = ++_probeEpoch;
+    final profile = selected;
+    if (profile == null) return;
+    bool current() => !_gone && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && profile.tag == selected?.tag;
     for (var attempt = 0; attempt < 3; attempt++) {
-      final profile = selected;
-      if (profile == null) return;
       final delay = await core.delay(profile.tag);
-      if (!identical(core, _core) || link != LinkState.on) return;
-      if (profile.tag != selected?.tag) continue; // локацию сменили во время проверки
+      if (!current()) return;
       if (delay != null) {
         pings.value = {...pings.value, profile.tag: Ping(PingState.reached, delay)};
         _setSilent(false);
+        if (_settings.lastConnected != profile.tag) {
+          _settings = _settings.copyWith(lastConnected: profile.tag);
+          await _store?.save(_settings);
+        }
+        _changed();
         return;
       }
       await Future<void>.delayed(settle);
-      if (!identical(core, _core)) return;
+      if (!current()) return;
     }
+    pings.value = {...pings.value, profile.tag: Ping.silent};
     _setSilent(true);
   }
 
@@ -551,6 +582,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _dropCore() {
+    _probeEpoch++;
     unawaited(_speed?.cancel());
     _speed = null;
     _core?.close();
@@ -563,6 +595,7 @@ class AppController extends ChangeNotifier {
     _dropCore();
     _control = null;
     link = LinkState.off;
+    reconnecting = false;
     since = null;
     activeMode = null;
     routeSilent = false;
@@ -570,32 +603,66 @@ class AppController extends ChangeNotifier {
     unawaited(_describe());
   }
 
-  void _tellFailure(EngineFailure failure) => _tell(
-        switch (failure) {
-          EngineFailure.permission || EngineFailure.declined => NoticeCode.permission,
-          EngineFailure.revoked => NoticeCode.revoked,
-          EngineFailure.coreMissing => NoticeCode.coreMissing,
-          EngineFailure.coreFailed => NoticeCode.coreFailed,
-        },
-        bad: true,
-      );
+  void _tellFailure(EngineFailure failure) {
+    linkProblem = switch (failure) {
+      EngineFailure.permission || EngineFailure.declined => NoticeCode.permission,
+      EngineFailure.revoked => NoticeCode.revoked,
+      EngineFailure.coreMissing => NoticeCode.coreMissing,
+      EngineFailure.coreFailed => NoticeCode.coreFailed,
+    };
+    _tell(linkProblem!, bad: true);
+    _changed();
+  }
 
   // ---------------- локации ----------------
+  Future<void> toggleFavorite(ServerProfile profile) async {
+    if (_profiles?.find(profile.tag) == null) return;
+    final next = {..._settings.favorites};
+    if (!next.remove(profile.tag)) next.add(profile.tag);
+    await configure(_settings.copyWith(favorites: next, pinned: next.contains(_settings.pinned) ? _settings.pinned : ''));
+  }
+
+  /// Use a previously verified route only if it still belongs to the current subscription.
+  Future<void> connectLast() async {
+    final profile = _profiles?.find(_settings.lastConnected);
+    if (profile == null || !signedIn || link != LinkState.off || !hasAccess) return;
+    await select(profile);
+    if (selected?.tag == profile.tag && signedIn && link == LinkState.off) await connect();
+  }
+
+  Future<void> pin(ServerProfile profile) async {
+    if (_profiles?.find(profile.tag) == null || !_settings.favorites.contains(profile.tag)) return;
+    await configure(_settings.copyWith(pinned: _settings.pinned == profile.tag ? '' : profile.tag));
+  }
+
+  ServerProfile? get alternative {
+    final current = selected;
+    if (current == null || current.group == LocationGroup.auto || (!routeSilent && pingOf(current).state != PingState.silent)) return null;
+    final options = (_profiles?.of(current.group) ?? []).where((p) => p.tag != current.tag && pingOf(p).state == PingState.reached).toList()
+      ..sort((a, b) => pingOf(a).milliseconds.compareTo(pingOf(b).milliseconds));
+    return options.isEmpty ? null : options.first;
+  }
+
   Future<void> select(ServerProfile profile) async {
     final group = _profiles?.mainTag;
-    if (group == null || profile.tag == selected?.tag) return;
-    _settings = _settings.copyWith(selected: profile.tag);
+    if (group == null || _profiles?.find(profile.tag) == null || profile.tag == selected?.tag) return;
+    _probeEpoch++;
+    _settings = _settings.copyWith(selected: profile.tag, recent: [profile.tag, ..._settings.recent.where((tag) => tag != profile.tag)]);
     routeSilent = false;
     _changed();
     await _store?.save(_settings);
     unawaited(_describe());
     final core = _core;
     if (link != LinkState.on || core == null) return;
-    if (await core.select(group, profile.tag)) {
+    final switched = await core.select(group, profile.tag);
+    if (!identical(core, _core) || link != LinkState.on || selected?.tag != profile.tag) return;
+    if (switched) {
       unawaited(_checkRoute(core));
     } else {
       // Профиль появился после обновления подписки, а ядро работает с прежним набором.
       await disconnect();
+      if (!signedIn || selected?.tag != profile.tag) return;
+      reconnecting = true;
       await connect();
     }
   }
@@ -676,19 +743,33 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> exportJournal() async {
-    final device = _device;
+  Future<void> exportJournal([DiagnosticSnapshot? preview]) async {
     try {
-      await engine.export('stormgate-log.txt', journal.export({
-        'StormGate': appVersion,
-        'system': '${device?.systemName} ${device?.version}',
-        'state': link.name,
-        'mode': activeMode?.name ?? '-',
-        'lan_direct': '${_settings.lanDirect}',
-      }));
+      await engine.export('stormgate-log.txt', (preview ?? diagnosticReport()).text);
     } on PlatformException {
       _tell(NoticeCode.exportFailed, bad: true);
     }
+  }
+
+  /// A small allowlisted diagnostic snapshot. Never include engine messages, URLs, profile names, device IDs or tokens.
+  DiagnosticSnapshot diagnosticReport() {
+    final device = _device;
+    final safeVersion = (RegExp(r'^[0-9.]{1,18}$').hasMatch(device?.version ?? '')) ? device!.version : '–';
+    final summary = {
+      'StormGate': appVersion,
+      'system': '${device?.systemName ?? '–'} $safeVersion',
+      'state': link.name,
+      'mode': activeMode?.name ?? '-',
+      'lan_direct': '${_settings.lanDirect}',
+      'route': routeSilent
+          ? 'unreachable'
+          : link != LinkState.on
+          ? 'not_checked'
+          : (selected == null ? 'unknown' : pingOf(selected!).state.name),
+      'last_error': linkProblem?.name ?? 'none',
+      'profiles': '${_profiles?.profiles.length ?? 0}',
+    }.entries.map((e) => '${e.key}: ${e.value}').join('\n');
+    return DiagnosticSnapshot._([summary, '', ...journal.safeMilestones].join('\n').trimRight());
   }
 
   Future<void> open(String url) async {
