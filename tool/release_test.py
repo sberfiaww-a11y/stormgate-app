@@ -224,25 +224,52 @@ case "$mode" in
   verify)
     test "$1" = --print-certs && test -s "$2"
     if [[ "$2" = *arm64* ]]; then
-      printf 'Signer #1 certificate SHA-256 digest: %s\\n' "$FIXTURE_SECOND_DIGEST"
+      digest=$FIXTURE_SECOND_DIGEST
     else
-      printf 'Signer #1 certificate SHA-256 digest: %s\\n' "$FIXTURE_FIRST_DIGEST"
+      digest=$FIXTURE_FIRST_DIGEST
     fi
-    if [ -n "${FIXTURE_DUPLICATE:-}" ]; then
-      printf 'Signer #2 certificate SHA-256 digest: %s\\n' "$FIXTURE_FIRST_DIGEST"
+    case "$FIXTURE_REPORT_FORMAT" in
+      legacy) printf 'Signer #1 certificate SHA-256 digest: %s\\n' "$digest" ;;
+      modern) printf 'V2 Signer: certificate SHA-256 digest: %s\\n' "$digest" ;;
+      modern-schemes)
+        for scheme in V1 V2 V3; do
+          printf '%s Signer: certificate SHA-256 digest: %s\\n' "$scheme" "$digest"
+        done
+        ;;
+      missing) echo 'Verified APK' ;;
+      source-stamp) printf 'Source Stamp Signer certificate SHA-256 digest: %s\\n' "$digest" ;;
+      invalid) exit 8 ;;
+      *) exit 9 ;;
+    esac
+    if [ -n "${FIXTURE_EXTRA:-}" ]; then
+      printf '%s\\n' "$FIXTURE_EXTRA"
     fi
     ;;
   *) exit 9 ;;
 esac
 """
-        for case, first, second, duplicate, expected, omit, ok in (
-            ("match", "a" * 64, "a" * 64, "", "AA:" * 31 + "AA", "", True),
-            ("first-wrong", "b" * 64, "a" * 64, "", "a" * 64, "", False),
-            ("second-wrong", "a" * 64, "b" * 64, "", "a" * 64, "", False),
-            ("two-signers", "a" * 64, "a" * 64, "yes", "a" * 64, "", False),
-            ("no-certificate", "a" * 64, "a" * 64, "", "", "", False),
-            ("bad-certificate", "a" * 64, "a" * 64, "", "not-digest", "", False),
-            ("no-key", "a" * 64, "a" * 64, "", "a" * 64, "ANDROID_KEYSTORE_BASE64", False),
+        digest = "a" * 64
+        other = "b" * 64
+        for case, changes, ok in (
+            ("match", {"ANDROID_SIGNER_SHA256": "AA:" * 31 + "AA"}, True),
+            ("modern", {"FIXTURE_REPORT_FORMAT": "modern", "FIXTURE_FIRST_DIGEST": "A" * 64}, True),
+            ("modern-schemes", {"FIXTURE_REPORT_FORMAT": "modern-schemes"}, True),
+            ("first-wrong", {"FIXTURE_FIRST_DIGEST": other}, False),
+            ("second-wrong", {"FIXTURE_SECOND_DIGEST": other}, False),
+            ("modern-second-wrong", {"FIXTURE_REPORT_FORMAT": "modern", "FIXTURE_SECOND_DIGEST": other}, False),
+            ("two-signers", {"FIXTURE_EXTRA": f"Signer #2 certificate SHA-256 digest: {digest}"}, False),
+            ("duplicate-legacy", {"FIXTURE_EXTRA": f"Signer #1 certificate SHA-256 digest: {digest}"}, False),
+            ("duplicate-scheme", {"FIXTURE_REPORT_FORMAT": "modern", "FIXTURE_EXTRA": f"V2 Signer: certificate SHA-256 digest: {digest}"}, False),
+            ("different-scheme-cert", {"FIXTURE_REPORT_FORMAT": "modern", "FIXTURE_EXTRA": f"V3 Signer: certificate SHA-256 digest: {other}"}, False),
+            ("malformed-scheme-cert", {"FIXTURE_REPORT_FORMAT": "modern", "FIXTURE_EXTRA": "V3 Signer: certificate SHA-256 digest: bad"}, False),
+            ("unknown-signer", {"FIXTURE_EXTRA": f"Unknown Signer: certificate SHA-256 digest: {digest}"}, False),
+            ("mixed-formats", {"FIXTURE_EXTRA": f"V2 Signer: certificate SHA-256 digest: {digest}"}, False),
+            ("no-certificate", {"FIXTURE_REPORT_FORMAT": "missing"}, False),
+            ("source-stamp-not-app-signer", {"FIXTURE_REPORT_FORMAT": "source-stamp"}, False),
+            ("verify-failed", {"FIXTURE_REPORT_FORMAT": "invalid"}, False),
+            ("no-pin", {"ANDROID_SIGNER_SHA256": ""}, False),
+            ("bad-pin", {"ANDROID_SIGNER_SHA256": "not-digest"}, False),
+            ("no-key", {"ANDROID_KEYSTORE_BASE64": None}, False),
         ):
             with self.subTest(case=case):
                 folder = self.folder / case
@@ -257,13 +284,16 @@ esac
                 signer.chmod(0o700)
                 env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "HOME", "TEMP", "TMP")
                        if k in os.environ}
-                env.update(ANDROID_HOME="sdk", RUNNER_TEMP="runner", ANDROID_SIGNER_SHA256=expected,
+                env.update(ANDROID_HOME="sdk", RUNNER_TEMP="runner", ANDROID_SIGNER_SHA256=digest,
                            ANDROID_KEYSTORE_BASE64=base64.b64encode(b"fixture-key").decode("ascii"),
                            ANDROID_KEYSTORE_PASSWORD="fixture-password", ANDROID_KEY_ALIAS="fixture-alias",
-                           ANDROID_KEY_PASSWORD="fixture-password", FIXTURE_FIRST_DIGEST=first,
-                           FIXTURE_SECOND_DIGEST=second, FIXTURE_DUPLICATE=duplicate)
-                if omit:
-                    env.pop(omit)
+                           ANDROID_KEY_PASSWORD="fixture-password", FIXTURE_FIRST_DIGEST=digest,
+                           FIXTURE_SECOND_DIGEST=digest, FIXTURE_REPORT_FORMAT="legacy", FIXTURE_EXTRA="")
+                for name, value in changes.items():
+                    if value is None:
+                        env.pop(name)
+                    else:
+                        env[name] = value
                 result = subprocess.run([shell_path(), "-c", script], cwd=folder, env=env,
                                         capture_output=True, text=True, encoding="utf8", timeout=20)
                 self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)

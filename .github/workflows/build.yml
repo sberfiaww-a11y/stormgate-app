@@ -211,6 +211,25 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keydir/release.keystore"
           unset ANDROID_KEYSTORE_BASE64
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          # Keep the parser in this isolated signing job: no checkout while release secrets are in scope.
+          # Accept the old single-signer format and the per-scheme format emitted by newer apksigner.
+          check_signer_report() {
+            printf '%s\n' "$1" | LC_ALL=C awk -v expected="$2" '
+              /certificate SHA-256 digest/ {
+                separator = " certificate SHA-256 digest: "
+                pos = index($0, separator)
+                if (!pos) { bad = 1; next }
+                label = substr($0, 1, pos - 1)
+                digest = substr($0, pos + length(separator))
+                if (label == "Signer #1") legacy = 1
+                else if (label ~ /^V([1234]|3[.]1) Signer:$/) modern = 1
+                else { bad = 1; next }
+                if (seen[label]++ || length(digest) != 64 || digest !~ /^[0-9A-Fa-f]+$/ || tolower(digest) != expected) bad = 1
+                count++
+              }
+              END { exit (bad || !count || (legacy && modern)) }
+            '
+          }
           mkdir dist
           for apk in StormGate-android-universal.apk StormGate-android-arm64-v8a.apk; do
             test -s "input/$apk"
@@ -218,8 +237,7 @@ jobs:
               --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
               --v4-signing-enabled false --out "dist/$apk" "input/$apk"
             report=$("$signer" verify --print-certs "dist/$apk")
-            actual=$(printf '%s\n' "$report" | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print tolower($2) }')
-            if [ "$actual" != "$expected" ]; then
+            if ! check_signer_report "$report" "$expected"; then
               echo "::error::Сертификат APK не совпал с утверждённым сертификатом выпуска"
               exit 1
             fi
