@@ -9,7 +9,7 @@ import 'controls.dart';
 import 'theme.dart';
 import 'gate.dart';
 
-/// A small neutral Prosvet illustration. This is application initialization,
+/// A neutral Prosvet launch illustration. This is application initialization,
 /// not a connection indicator. It has no animated success state and no timer.
 class StartupScreen extends StatelessWidget {
   const StartupScreen({super.key, required this.controller});
@@ -38,15 +38,17 @@ class StartupScreen extends StatelessWidget {
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, bounds) {
-            final wide = math.max(90.0, math.min(254.0, bounds.maxWidth - 52));
-            final compact = bounds.maxHeight < 620 || typeScale(context) > 1.35;
+            final largeText = typeScale(context) > 1.35;
+            final compact = bounds.maxHeight < 620 || largeText;
+            final desktop = bounds.maxWidth >= 760 && !compact;
+            final markLimit = failed
+                ? (compact ? (largeText ? 122.0 : 154.0) : 300.0)
+                : (largeText ? 220.0 : (compact ? 270.0 : (desktop ? 480.0 : 350.0)));
+            // A launch illustration, not a tray badge. Use the viewport while
+            // keeping room for startup text and the error action.
             final markWidth = math.min(
-              wide,
-              failed && compact
-                  ? 122.0
-                  : compact
-                  ? 184.0
-                  : 254.0,
+              math.max(0.0, bounds.maxWidth - 48),
+              math.min(markLimit, bounds.maxHeight * (failed ? .45 : (largeText ? .44 : .62))),
             );
             final markHeight = markWidth * 192 / 224;
             return SingleChildScrollView(
@@ -56,7 +58,7 @@ class StartupScreen extends StatelessWidget {
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(24, 28, 24, 28 + bounds.maxHeight * 0.065),
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 380),
+                      constraints: BoxConstraints(maxWidth: failed ? 380 : 520),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -86,7 +88,7 @@ class StartupScreen extends StatelessWidget {
                                     maxLines: 1,
                                     softWrap: false,
                                     style: Font.hero.copyWith(
-                                      fontSize: 31,
+                                      fontSize: compact || failed ? 31 : (desktop ? 40 : 34),
                                       fontWeight: const FontWeight(560),
                                       letterSpacing: -1.2,
                                       color: Ice.text.onSurface(context),
@@ -98,6 +100,7 @@ class StartupScreen extends StatelessWidget {
                                   phrase,
                                   textAlign: TextAlign.center,
                                   style: Font.note.copyWith(
+                                    fontSize: desktop && !failed ? 17 : 15,
                                     fontWeight: const FontWeight(420),
                                     color: failed ? Ice.bad.onSurface(context) : Ice.muted.onSurface(context),
                                   ),
@@ -140,16 +143,18 @@ class _StartupMark extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const pose = GatePose(open: .12, slit: 3.2);
+    // Keep the startup illustration neutral; the night scene needs a little more backlight.
+    final pose = GatePose(open: day ? .12 : .25, slit: 3.2);
     final bounds = Offset.zero & size;
     final frame = GateFrame(
       size: size,
       x: size.width / 2,
       base: size.height * .71,
       high: size.height * .62,
-      wide: size.width * .13,
+      wide: size.width * (day ? .13 : .145),
       pitch: size.width / 45,
-      cat: size.height * .204,
+      cat: size.height * (day ? .204 : .245),
+      catX: day ? .44 : .22,
     );
     canvas.saveLayer(bounds, Paint());
     GateDrawing(frame: frame, pose: pose, light: GateLight.of(pose, day: day)).paint(canvas);

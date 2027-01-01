@@ -48,6 +48,9 @@ class FakeServer {
 class MemoryVault implements Vault {
   final Map<String, String> values = {};
   Completer<void>? holdRead;
+  final Map<String, Completer<void>> holdWrites = {};
+  final List<String> writes = [];
+  int clears = 0;
 
   @override
   Future<String?> read(String key) async {
@@ -56,10 +59,17 @@ class MemoryVault implements Vault {
   }
 
   @override
-  Future<void> write(String key, String value) async => values[key] = value;
+  Future<void> write(String key, String value) async {
+    writes.add(key);
+    await holdWrites.remove(key)?.future;
+    values[key] = value;
+  }
 
   @override
-  Future<void> clear() async => values.clear();
+  Future<void> clear() async {
+    clears++;
+    values.clear();
+  }
 }
 
 class MemorySettings implements SettingsStore {
@@ -117,6 +127,8 @@ class FakeEngine implements VpnEngine {
   final StreamController<String> _links = StreamController.broadcast();
   final StreamController<EngineCommand> _commands = StreamController.broadcast();
   final List<StartRequest> started = [];
+  final List<(ControlPort, DateTime?, String, String, String)> remembered = [];
+  bool rememberOk = true;
   final List<String> opened = [];
   final Map<Endpoint, int?> reachable = {};
   Map<String, String> described = {};
@@ -134,6 +146,7 @@ class FakeEngine implements VpnEngine {
   Completer<void>? holdAttach;
   Completer<void>? holdInitialLink;
   Completer<void>? holdStop;
+  Completer<void>? holdAfterOn;
   bool failInitialLink = false;
 
   /// Держит запуск, пока тест не разрешит продолжить: так видно состояние «Подключение».
@@ -194,14 +207,26 @@ class FakeEngine implements VpnEngine {
     started.add(request);
     await hold?.future;
     if (failures.isNotEmpty) throw EngineException(failures.removeAt(0));
-    emit(EngineEvent(LinkState.on, since: DateTime.utc(2026, 12, 31, 12)));
+    final event = EngineEvent(LinkState.on, since: DateTime.utc(2026, 12, 31, 12),
+      configurationRevision: request.configurationRevision);
+    if (system == CoreSystem.android) running = RunningTunnel(event: event, control: request.control);
+    emit(event);
+    await holdAfterOn?.future;
   }
 
   @override
   Future<void> stop() async {
     stops++;
     await holdStop?.future;
+    running = null;
     emit(const EngineEvent(LinkState.off));
+  }
+
+  @override
+  Future<bool> rememberSelection({required ControlPort control, required DateTime? since,
+    required String group, required String tag, required String title}) async {
+    remembered.add((control, since, group, tag, title));
+    return rememberOk;
   }
 
   @override
@@ -238,7 +263,7 @@ const String link = 'https://sub.stormgate.test/fixture-token-1';
 
 /// Приложение целиком, без сети и системы.
 class Bench {
-  Bench({CoreSystem system = CoreSystem.android, this.signedIn = true, String systemLanguage = "ru"})
+  Bench({CoreSystem system = CoreSystem.android, this.signedIn = true, String systemLanguage = "ru", String manifest = "", Duration routeRecheckInterval = const Duration(minutes: 1)})
     : engine = FakeEngine(system: system) {
     server
       ..on('/api/app/exchange', [reply('exchange_ok')])
@@ -249,6 +274,8 @@ class Bench {
       vault: vault,
       http: server.send,
       apiBase: 'https://sub.stormgate.test',
+      manifest: manifest,
+      routeRecheckInterval: routeRecheckInterval,
       systemLanguage: systemLanguage,
       settingsStore: (_) => settings,
       core: (control) {

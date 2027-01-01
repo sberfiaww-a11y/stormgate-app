@@ -45,6 +45,7 @@ class App {
   void Launch(const Value* arguments, Result result);
   void Save(const Value* arguments, Result result);
   void Describe(const Value* arguments);
+  void ExpireRoute();
   void Tell(const char* event, const std::wstring& text);
   void FromTray(UINT event, int x, int y);
   void TakeLink(const COPYDATASTRUCT* data);
@@ -57,6 +58,9 @@ class App {
   HWND content_ = nullptr;
   UINT taskbar_created_ = 0;
   Tray tray_;
+  TrayLabels last_tray_labels_;
+  std::wstring route_unavailable_;
+  std::wstring proof_checked_at_;
   std::unique_ptr<flutter::FlutterViewController> controller_;
   std::unique_ptr<flutter::MethodChannel<Value>> channel_;
   // Ссылка, которой открыли программу. Код на Dart заберёт её, когда будет готов слушать.

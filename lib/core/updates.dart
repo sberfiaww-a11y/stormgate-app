@@ -96,11 +96,16 @@ bool isTrustedUpdateHost(Uri target, Uri? manifest, {Uri? downloadOrigin, bool g
 
 /// Новая версия из `latest.json` или `null`. Приложение ничего не скачивает само: оно открывает ссылку в браузере.
 UpdateInfo? parseUpdate(Object? json, {required String current, required String system, Uri? manifest, Uri? downloadOrigin}) {
+  final build = _manifestBuild(json, system: system, manifest: manifest, downloadOrigin: downloadOrigin);
+  return build != null && compareVersions(build.version, current) > 0 ? build : null;
+}
+
+UpdateInfo? _manifestBuild(Object? json, {required String system, Uri? manifest, Uri? downloadOrigin}) {
   if (json is! Map) return null;
   final version = json['version'], build = json[system];
   if (version is! String || !RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version) || build is! Map) return null;
   final uri = Uri.tryParse('${build['url'] ?? ''}');
-  if (uri == null || !isTrustedUpdateHost(uri, manifest, downloadOrigin: downloadOrigin) || compareVersions(version, current) <= 0) {
+  if (uri == null || !isTrustedUpdateHost(uri, manifest, downloadOrigin: downloadOrigin)) {
     return null;
   }
   final notes = json['notes'];
@@ -124,15 +129,17 @@ class UpdateApi {
   /// Ошибка сети бросает [NetworkFailure], отсутствие новой версии возвращает `null`.
   Future<UpdateInfo?> check({required String current, required String system}) async {
     final uri = Uri.tryParse(manifest);
-    if (uri == null || !isTrustedUpdateHost(uri, uri)) return null;
+    if (uri == null || !isTrustedUpdateHost(uri, uri)) throw const NetworkFailure();
     var reply = await _send(HttpAsk(uri));
     // Адрес выпуска GitHub отвечает переходом на хранилище файлов. Ключей в этом запросе нет.
     for (var hop = 0; hop < 3 && reply.status >= 300 && reply.status < 400; hop++) {
       final next = Uri.tryParse(reply.headers['location'] ?? '');
-      if (next == null || !isTrustedUpdateHost(next, uri, githubCdn: true)) return null;
+      if (next == null || !isTrustedUpdateHost(next, uri, githubCdn: true)) throw const NetworkFailure();
       reply = await _send(HttpAsk(next));
     }
     if (reply.status != 200) throw const NetworkFailure();
-    return parseUpdate(reply.json, current: current, system: system, manifest: uri, downloadOrigin: Uri.tryParse(downloadOrigin));
+    final build = _manifestBuild(reply.json, system: system, manifest: uri, downloadOrigin: Uri.tryParse(downloadOrigin));
+    if (build == null) throw const NetworkFailure();
+    return compareVersions(build.version, current) > 0 ? build : null;
   }
 }

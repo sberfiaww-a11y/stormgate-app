@@ -91,6 +91,7 @@ class AppController extends ChangeNotifier {
     DateTime Function() clock = DateTime.now,
     this._port = freePort,
     this.settle = const Duration(seconds: 3),
+    this.routeRecheckInterval = const Duration(minutes: 1),
   }) : _auth = AuthApi(http, apiBase),
        _subscriptions = SubscriptionApi(http),
        _updates = UpdateApi(http, manifest),
@@ -105,6 +106,8 @@ class AppController extends ChangeNotifier {
 
   /// Пауза перед повторным вопросом серверу и перед проверкой нового маршрута.
   final Duration settle;
+  final Duration routeRecheckInterval;
+  static const routeEvidenceTtl = Duration(minutes: 2);
 
   final AuthApi _auth;
   final SubscriptionApi _subscriptions;
@@ -121,12 +124,29 @@ class AppController extends ChangeNotifier {
   DeviceInfo? _device;
   Session? _session;
   ProfileSet? _profiles;
+  String? _runningRevision;
+  bool _legacyWithoutCatalogue = false;
+  bool _restartAgain = false;
+
+  String? get _desiredRevision {
+    final profiles = _profiles;
+    return profiles == null ? null : configurationRevision(profiles);
+  }
+
+  bool get _runningMatches => _runningRevision != null && _runningRevision == _desiredRevision;
+  bool get _knownMismatch => _runningRevision != null && _desiredRevision != null && !_runningMatches;
   AppSettings _settings = const AppSettings();
   CoreControl? _core;
   ControlPort? _control;
   StreamSubscription<Traffic>? _speed;
   final List<StreamSubscription<Object?>> _subscriptionsToEngine = [];
   Timer? _patience;
+  Timer? _routeRecheck;
+  DateTime? _routeCheckedAt;
+  String? _appliedTag;
+  int _networkRevision = 0;
+  int? _restartOwner;
+  bool get _restartPending => _restartOwner == _accountEpoch;
   bool _visible = true;
   bool _gone = false;
 
@@ -140,7 +160,28 @@ class AppController extends ChangeNotifier {
   Future<bool> _selectorTail = Future.value(false);
 
   /// Обновление, которое уже идёт, и вход, для которого оно началось.
-  (Session, Future<bool>)? _asking;
+  (int, Future<bool>)? _asking;
+  int _accountEpoch = 0;
+  int _loginIntent = 0;
+  Future<void>? _signingOut;
+  Future<void>? _vaultTail;
+
+  bool _ownsAccount(int epoch, Uri subscription) =>
+      !_gone && !_quitting && epoch == _accountEpoch && _session?.subscriptionUrl == subscription;
+
+  bool _ownsLogin(int intent) => !_gone && !_quitting && intent == _loginIntent;
+
+  Future<T> _vaultOp<T>(Future<T> Function() action) {
+    final previous = _vaultTail;
+    final next = previous == null ? Future<T>.sync(action) : previous.then((_) => action());
+    // A failed operation must not poison subsequent account clear or write.
+    final tail = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _vaultTail = tail;
+    unawaited(tail.whenComplete(() {
+      if (identical(_vaultTail, tail)) _vaultTail = null;
+    }));
+    return next;
+  }
 
   bool booted = false;
   BootStage bootStage = BootStage.device;
@@ -158,6 +199,11 @@ class AppController extends ChangeNotifier {
   RoutePhase get routePhase {
     if (link != LinkState.on) return RoutePhase.none;
     if (_routeTag != selected?.tag) return RoutePhase.checking;
+    final checked = _routeCheckedAt;
+    final age = checked == null ? null : _clock().difference(checked);
+    if (_routePhase == RoutePhase.verified && (age == null || age.isNegative || age >= routeEvidenceTtl)) {
+      return RoutePhase.unavailable;
+    }
     return _routePhase;
   }
 
@@ -222,6 +268,7 @@ class AppController extends ChangeNotifier {
   Future<void> _boot() async {
     // Bound a non-responsive local platform call, but never delay a successful start.
     const localLimit = Duration(seconds: 15);
+    final accountEpoch = _accountEpoch;
     try {
       _startup(BootStage.device);
       final device = await engine.device().timeout(localLimit);
@@ -231,10 +278,16 @@ class AppController extends ChangeNotifier {
       _startup(BootStage.account);
       _settings = await store.load().timeout(localLimit);
       if (_gone || _quitting) return;
-      _session = Session.decode(await vault.read(_sessionKey).timeout(localLimit));
+      final restored = Session.decode(await _vaultOp(() => vault.read(_sessionKey)).timeout(localLimit));
       if (_gone || _quitting) return;
-      _profiles = null;
-      if (_session != null) _restoreProfiles(await vault.read(_profilesKey).timeout(localLimit));
+      if (accountEpoch == _accountEpoch) {
+        _session = restored;
+        _profiles = null;
+        if (restored != null) {
+          final packed = await _vaultOp(() => vault.read(_profilesKey)).timeout(localLimit);
+          if (_ownsAccount(accountEpoch, restored.subscriptionUrl)) _restoreProfiles(packed);
+        }
+      }
       if (_gone || _quitting) return;
       _startup(BootStage.restore);
       // Retrying initialization must not install duplicate engine listeners.
@@ -258,17 +311,34 @@ class AppController extends ChangeNotifier {
             }),
           );
       }
-      final running = _session == null ? null : await engine.attach().timeout(localLimit);
-      if (_gone || _quitting) return;
-      if (running != null) {
-        _control = running.control;
-        _heard(running.event);
+      final attachedSession = _session;
+      final attachedEpoch = _accountEpoch;
+      if (attachedSession == null && device.system == CoreSystem.android) {
+        // The process may have died after vault deletion but before the native
+        // sticky service was stopped. Without an authenticated session, stop
+        // ONLY our own engine and remove its dormant restoration plan.
+        await engine.stop().timeout(localLimit);
+        if (_gone || _quitting) return;
+        if (attachedEpoch == _accountEpoch && _session == null) await engine.forget().timeout(localLimit);
+      } else if (attachedSession != null) {
+        final running = await engine.attach().timeout(localLimit);
+        if (_gone || _quitting) return;
+        if (running != null && _ownsAccount(attachedEpoch, attachedSession.subscriptionUrl)) {
+          _control = running.control;
+          _heard(running.event);
+        }
       }
       final first = await engine.initialLink().timeout(localLimit);
       if (_gone || _quitting) return;
       if (first != null) openLink(first);
       booted = true;
       _startup(BootStage.ready);
+      // An attached plan may be stale, but do not stop it before the App can start
+      // its replacement. A slow initial-link read is not permission to lose a tunnel.
+      if (link == LinkState.on && _profiles != null && !_runningMatches &&
+          (_runningRevision != null || !_legacyWithoutCatalogue)) {
+        unawaited(_restartForConfiguration());
+      }
       unawaited(_describe());
       // No internet work is on the cold-start critical path.
       unawaited(_settleIn());
@@ -324,7 +394,7 @@ class AppController extends ChangeNotifier {
       unawaited(_speed?.cancel());
       _speed = null;
     } else if (link == LinkState.on) {
-      unawaited(recheckRoute());
+      unawaited(recheckRoute(explicit: false));
     }
   }
 
@@ -348,6 +418,7 @@ class AppController extends ChangeNotifier {
   /// `null`: вход выполнен. Прежний аккаунт остаётся на месте, пока сервер не принял новый код.
   Future<LoginFailure?> login(String code) async {
     final device = _device;
+    final intent = ++_loginIntent;
     offeredCode = null;
     if (device == null) return const LoginFailure(LoginError.server);
     final Session session;
@@ -360,65 +431,114 @@ class AppController extends ChangeNotifier {
         headers: device.headers(language),
       );
     } on LoginFailure catch (failure) {
+      if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
       journal.add('Вход: ${failure.error.name}');
       return failure;
     }
-    if (signedIn) await signOut(quiet: true);
+    if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
+    await _signingOut;
+    if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
+    if (signedIn) await _clearAccount(quiet: true);
+    if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
+    final epoch = ++_accountEpoch;
     journal.add('Вход выполнен');
     _session = session;
     _profiles = null;
     pings.value = const {};
-    await _keep(_sessionKey, session.encode());
+    if (!await _keep(epoch, session.subscriptionUrl, _sessionKey, session.encode()) ||
+        !_ownsAccount(epoch, session.subscriptionUrl)) {
+      return const LoginFailure(LoginError.server);
+    }
     _changed();
     await refresh(quiet: true);
-    return null;
+    return _ownsAccount(epoch, session.subscriptionUrl) ? null : const LoginFailure(LoginError.server);
   }
 
   Future<LoginFailure?> replaceAccount() async {
     final code = replacementCode;
     dropReplacement();
     if (code == null) return null;
+    final intent = _loginIntent + 1;
     final failure = await login(code);
-    if (failure != null) _tell(NoticeCode.replaceFailed, bad: true);
+    if (failure != null && _ownsLogin(intent)) _tell(NoticeCode.replaceFailed, bad: true);
     return failure;
   }
 
-  Future<void> signOut({bool quiet = false}) async {
-    await disconnect();
-    _session = null;
-    linkProblem = null;
-    reconnecting = false;
-    _profiles = null;
-    pings.value = const {};
-    _settings = _settings.copyWith(selected: '', favorites: {}, recent: [], pinned: '', lastConnected: '');
-    await vault.clear();
-    await engine.forget();
-    await _store?.save(_settings);
-    journal.clear();
-    _changed();
-    if (!quiet) unawaited(_describe());
+  Future<void> signOut({bool quiet = false}) {
+    ++_loginIntent; // Explicit logout also cancels exchange requests still in flight.
+    return _clearAccount(quiet: quiet);
   }
 
-  Future<void> _keep(String key, String value) async {
+  Future<void> _clearAccount({bool quiet = false}) {
+    if (_signingOut != null) return _signingOut!;
+    final epoch = ++_accountEpoch;
+    _restartOwner = null;
+    _restartAgain = false;
+    ++_run; // Invalidate pending launches and automatic restarts before awaiting native stop.
+    ++_probeEpoch;
+    ++_attachmentEpoch;
+    _session = null;
+    _profiles = null;
+    refreshing = false;
+    linkProblem = null;
+    reconnecting = false;
+    pings.value = const {};
+    _settings = _settings.copyWith(selected: '', favorites: {}, recent: [], pinned: '', lastConnected: '');
+    journal.clear();
+    // Reserve the clear's place synchronously after existing writes, but do not
+    // delete durable account credentials while the old native sticky plan can
+    // still run. A later replacement waits for Stop, Forget and clear.
+    final nativeClean = Completer<bool>();
+    final clearing = _vaultOp(() async {
+      if (await nativeClean.future) await vault.clear();
+    });
+    final transition = Future<void>.microtask(() async {
+      try {
+        if (_device?.system == CoreSystem.android && link == LinkState.off) {
+          await engine.stop(); // Native service may still own a tunnel not yet observed by Dart.
+        } else {
+          await disconnect();
+        }
+        await engine.forget();
+        nativeClean.complete(true);
+      } catch (_) {
+        nativeClean.complete(false);
+        rethrow;
+      }
+      await clearing;
+      await _store?.save(_settings);
+      if (!_gone && epoch == _accountEpoch) {
+        journal.clear();
+        _changed();
+        if (!quiet) unawaited(_describe());
+      }
+    });
+    _signingOut = transition.whenComplete(() => _signingOut = null);
+    _changed();
+    return _signingOut!;
+  }
+
+  Future<bool> _keep(int epoch, Uri subscription, String key, String value) async {
+    if (!_ownsAccount(epoch, subscription)) return false;
     try {
-      await vault.write(key, value);
+      await _vaultOp(() async {
+        if (_ownsAccount(epoch, subscription)) await vault.write(key, value);
+      });
     } on Exception {
-      _tell(NoticeCode.notSaved, bad: true);
+      if (_ownsAccount(epoch, subscription)) _tell(NoticeCode.notSaved, bad: true);
     }
+    return _ownsAccount(epoch, subscription);
   }
 
   // ---------------- подписка ----------------
   /// Одновременные просьбы ждут одного ответа. Ответ для прежнего входа новому не подходит, после него спрашиваем снова.
   Future<bool> refresh({bool quiet = false}) async {
-    if (_asking case (final asked, final answer)?) {
-      final same = identical(asked, _session);
-      final done = await answer;
-      if (same) return done;
-    }
     final session = _session, device = _device;
-    if (session == null || device == null || refreshing) return false;
-    final answer = _refresh(session, device, quiet: quiet);
-    _asking = (session, answer);
+    final epoch = _accountEpoch;
+    if (session == null || device == null || _signingOut != null || _gone || _quitting) return false;
+    if (_asking case (final asked, final answer)? when asked == epoch) return answer;
+    final answer = _refresh(session, device, epoch, quiet: quiet);
+    _asking = (epoch, answer);
     try {
       return await answer;
     } finally {
@@ -426,23 +546,25 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<bool> _refresh(Session session, DeviceInfo device, {required bool quiet}) async {
+  Future<bool> _refresh(Session session, DeviceInfo device, int epoch, {required bool quiet}) async {
+    final subscription = session.subscriptionUrl;
     refreshing = true;
     _changed();
     try {
-      final reply = await _ask(session, device);
-      if (!identical(session, _session)) return false; // вышли, пока сервер отвечал
-      await _accept(session, reply);
+      final reply = await _ask(session, device, epoch);
+      if (reply == null || !_ownsAccount(epoch, subscription)) return false;
+      if (!await _accept(session, reply, epoch) || !_ownsAccount(epoch, subscription)) return false;
       journal.add('Подписка обновлена, профилей: ${reply.profiles?.profiles.length ?? 0}');
       if (!quiet) _tell(NoticeCode.refreshed);
       return true;
     } on RefreshFailure catch (failure) {
+      if (!_ownsAccount(epoch, subscription)) return false;
       journal.add('Подписка не обновлена: ${failure.error.name}');
-      if (!identical(session, _session)) return false;
       switch (failure.error) {
         case RefreshError.revoked:
-          await signOut();
-          _tell(NoticeCode.signedOut, bad: true);
+          final clearedEpoch = _accountEpoch + 1;
+          await _clearAccount();
+          if (!_gone && _accountEpoch == clearedEpoch && _session == null) _tell(NoticeCode.signedOut, bad: true);
         case RefreshError.network:
           if (!quiet) _tell(NoticeCode.refreshNetwork, bad: true);
         case RefreshError.busy:
@@ -452,37 +574,56 @@ class AppController extends ChangeNotifier {
       }
       return false;
     } finally {
-      refreshing = false;
-      _changed();
+      // An old account must not end another account's refresh indicator.
+      if (_ownsAccount(epoch, subscription)) {
+        refreshing = false;
+        _changed();
+      }
     }
   }
 
-  /// Отказ «ссылки нет» переспрашиваем: он бывает и тогда, когда устройство удалили из списка во время ответа.
-  Future<SubscriptionReply> _ask(Session session, DeviceInfo device) async {
+  Future<SubscriptionReply?> _ask(Session session, DeviceInfo device, int epoch) async {
     try {
       return await _subscriptions.fetch(session.subscriptionUrl, device.headers(language));
     } on RefreshFailure catch (failure) {
       if (failure.error != RefreshError.revoked) rethrow;
     }
     await Future<void>.delayed(settle);
+    if (!_ownsAccount(epoch, session.subscriptionUrl)) return null;
     return _subscriptions.fetch(session.subscriptionUrl, device.headers(language));
   }
 
-  Future<void> _accept(Session session, SubscriptionReply reply) async {
+  Future<bool> _accept(Session session, SubscriptionReply reply, int epoch) async {
+    final subscription = session.subscriptionUrl;
+    if (!_ownsAccount(epoch, subscription)) return false;
     final account = reply.account, profiles = reply.profiles;
     if (account != null) {
-      final updated = _session = session.withAccount(account);
-      await _keep(_sessionKey, updated.encode());
+      final updated = session.withAccount(account);
+      if (!await _keep(epoch, subscription, _sessionKey, updated.encode()) || !_ownsAccount(epoch, subscription)) return false;
+      _session = updated;
     }
     if (profiles != null) {
+      if (!await _keep(epoch, subscription, _profilesKey, packBody(reply.body)) || !_ownsAccount(epoch, subscription)) return false;
       final previousGroup = _profiles?.mainTag, previousChoice = selected?.tag;
       _profiles = profiles;
-      if (link == LinkState.on && (previousGroup != profiles.mainTag || previousChoice != selected?.tag)) {
+      // A stable tag is not a stable configuration: compare the native plan revision,
+      // not a cache that could have been written immediately before an interrupted restart.
+      if (link == LinkState.on && !_runningMatches) {
+        ++_probeEpoch;
+        if (_runningRevision == null && _legacyWithoutCatalogue) {
+          // Legacy session with no preceding local catalogue: leave the user's live
+          // native VPN alone, but do not invent proof. Explicit Retry can reconnect it.
+          _phase(RoutePhase.unavailable, selected?.tag);
+        } else {
+          _phase(RoutePhase.checking, selected?.tag);
+          unawaited(_restartForConfiguration());
+        }
+      } else if (link == LinkState.on && (previousGroup != profiles.mainTag || previousChoice != selected?.tag)) {
         final core = _core;
         unawaited(core == null ? _useControl(refresh: true) : _synchronize(core, restartOnMissing: true));
       }
-      await _keep(_profilesKey, packBody(reply.body));
     }
+    return _ownsAccount(epoch, subscription);
   }
 
   // ---------------- соединение ----------------
@@ -536,14 +677,24 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _start(int run, TunnelMode mode) async {
-    final profiles = _profiles!;
-    final profile = profiles.choose(_settings.selected);
     try {
       if (!await engine.prepare(mode)) throw const EngineException(EngineFailure.permission);
       if (run != _run) return;
       final control = ControlPort(await _port(), randomKey());
       final proxyPort = mode == TunnelMode.proxy ? await _port() : null;
       if (run != _run || _gone) return;
+      final obstacle = _obstacle();
+      if (obstacle != null) {
+        linkProblem = obstacle;
+        _off();
+        _tell(obstacle, bad: true);
+        return;
+      }
+      // Refresh may have completed while native permissions were open.
+      final profiles = _profiles!;
+      final profile = profiles.choose(_settings.selected);
+      _runningRevision = configurationRevision(profiles);
+      _legacyWithoutCatalogue = false;
       _control = control;
       activeMode = mode;
       journal.add('Соединение: режим ${mode.name}, ${profile.title}');
@@ -559,6 +710,7 @@ class AppController extends ChangeNotifier {
             proxyPort: proxyPort,
           ),
           mode: mode,
+          configurationRevision: _runningRevision!,
           control: control,
           title: profile.title,
           lanDirect: _settings.lanDirect,
@@ -579,6 +731,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> disconnect() {
     if (link == LinkState.off) return Future.value();
+    if (_restartPending && _stopping != null) ++_run; // An explicit Stop wins over automatic restart.
     return _stopping ??= _disconnect().whenComplete(() => _stopping = null);
   }
 
@@ -595,6 +748,13 @@ class AppController extends ChangeNotifier {
   }
 
   void _heard(EngineEvent event) {
+    if (event.routeInvalidated) {
+      if (link == LinkState.on && event.since != null && since != null && event.since!.isAtSameMomentAs(since!) && event.networkRevision > _networkRevision) {
+        _networkRevision = event.networkRevision;
+        unawaited(_repeatEvidence());
+      }
+      return;
+    }
     switch (event.state) {
       case LinkState.on:
         unawaited(_opened(event));
@@ -627,10 +787,23 @@ class AppController extends ChangeNotifier {
     _patience?.cancel();
     _dropCore();
     link = LinkState.on;
+    _networkRevision = event.networkRevision;
     reconnecting = false;
     linkProblem = null;
     since = event.since ?? _clock();
     activeMode ??= engine.modes.first;
+    if (event.configurationRevision != null || (reacquire && _device?.system == CoreSystem.android)) {
+      _runningRevision = event.configurationRevision;
+    }
+    if (_runningRevision != null) {
+      _legacyWithoutCatalogue = false;
+    } else if (_profiles == null) {
+      _legacyWithoutCatalogue = true;
+    }
+    if (_knownMismatch) {
+      await _restartForConfiguration();
+      return;
+    }
     await _useControl(refresh: reacquire);
   }
 
@@ -650,13 +823,16 @@ class AppController extends ChangeNotifier {
         // The service may still be publishing its handle; the stop/retry controls stay available.
       }
       if (_gone || !signedIn || ticket != _attachmentEpoch || link != LinkState.on) return;
-      if (snapshot != null && snapshot.event.state != LinkState.on) {
+      if (snapshot != null && (snapshot.event.state != LinkState.on || snapshot.event.networkRevision < _networkRevision)) {
         _phase(RoutePhase.unavailable, selected?.tag);
         return;
       }
       if (snapshot != null) {
         control = _control = snapshot.control;
         since = snapshot.event.since ?? since;
+        if (snapshot.event.networkRevision > _networkRevision) _networkRevision = snapshot.event.networkRevision;
+        _runningRevision = snapshot.event.configurationRevision;
+        if (_runningRevision != null) _legacyWithoutCatalogue = false;
       }
     }
     if (control == null) {
@@ -686,21 +862,88 @@ class AppController extends ChangeNotifier {
   }
 
   /// Recheck the active session locally. A negative readiness result is not a negative route probe.
-  Future<void> recheckRoute() async {
-    if (link != LinkState.on) return;
+  Future<void> recheckRoute({bool explicit = true}) async {
+    if (!signedIn || _gone || _quitting || link != LinkState.on) return;
+    if (explicit && _legacyWithoutCatalogue && _runningRevision == null && _profiles != null && _control != null) {
+      await _restartForConfiguration();
+      return;
+    }
     final reacquire = _core == null || (routePhase == RoutePhase.unavailable && _device?.system == CoreSystem.android);
     await _useControl(refresh: reacquire);
+  }
+
+  Future<void> _repeatEvidence() async {
+    if (_gone || _quitting || !signedIn || link != LinkState.on) return;
+    final core = _core, tag = selected?.tag;
+    if (core != null && tag != null && tag == _appliedTag && _runningMatches) {
+      final epoch = ++_probeEpoch;
+      _phase(RoutePhase.checking, tag);
+      await _probeRoute(core, tag, epoch);
+    } else {
+      await recheckRoute(explicit: false);
+    }
   }
 
   void _phase(RoutePhase phase, String? tag) {
     _routeTag = tag;
     _routePhase = phase;
+    _routeCheckedAt = phase == RoutePhase.verified ? _clock() : null;
+    _routeRecheck?.cancel();
+    if (!_gone && !_quitting && link == LinkState.on &&
+        (phase == RoutePhase.verified || phase == RoutePhase.silent || phase == RoutePhase.unavailable)) {
+      // A finite proof lifetime also covers loss of connectivity without a native restart.
+      _routeRecheck = Timer(routeRecheckInterval, () => unawaited(_repeatEvidence()));
+    }
     _changed();
     unawaited(_describe());
   }
 
+  Future<void> _restartForConfiguration() async {
+    final subscription = _session?.subscriptionUrl, accountEpoch = _accountEpoch;
+    if (subscription == null || !_ownsAccount(accountEpoch, subscription) || link != LinkState.on) return;
+    ++_probeEpoch;
+    if (!booted) {
+      _phase(RoutePhase.unavailable, selected?.tag);
+      return;
+    }
+    _phase(RoutePhase.checking, selected?.tag);
+    if (!_ownsAccount(accountEpoch, subscription) || link != LinkState.on) return;
+    if (_restartPending) {
+      _restartAgain = true;
+      return;
+    }
+    final stopRun = _run + 1;
+    int? startRun;
+    _restartOwner = accountEpoch;
+    try {
+      await disconnect();
+      if (!_ownsAccount(accountEpoch, subscription) || _run != stopRun || link != LinkState.off) return;
+      reconnecting = true;
+      startRun = _run + 1;
+      await connect();
+    } finally {
+      if (_restartOwner == accountEpoch) {
+        final again = _restartAgain;
+        _restartAgain = false;
+        _restartOwner = null;
+        // An ON event can arrive before the native start method returns. A newer
+        // catalogue arriving in that window must not strand ON without any proof.
+        if (again && startRun != null && _run == startRun && _ownsAccount(accountEpoch, subscription) &&
+            link == LinkState.on) {
+          if (_runningMatches) {
+            // A subsequent refresh may have reverted to the plan that just came ON.
+            // It still needs an attached control and fresh proof, not another restart.
+            unawaited(_useControl(refresh: _device?.system == CoreSystem.android));
+          } else {
+            unawaited(_restartForConfiguration());
+          }
+        }
+      }
+    }
+  }
+
   bool _current(int epoch, CoreControl core, String? tag) =>
-      !_gone && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
+      !_gone && !_quitting && signedIn && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
 
   Future<bool> _ready(CoreControl core) async {
     try {
@@ -713,7 +956,17 @@ class AppController extends ChangeNotifier {
   /// Serialize selector writes, not route probes. Even if an old native write takes longer,
   /// the latest selected route is applied last. Discard its predecessor's late probe entirely.
   Future<void> _synchronize(CoreControl core, {bool restartOnMissing = false}) async {
+    if (_gone || _quitting || !signedIn || link != LinkState.on) return;
+    if (!_runningMatches) {
+      if (_profiles == null || (_runningRevision == null && _legacyWithoutCatalogue)) {
+        _phase(RoutePhase.unavailable, selected?.tag);
+      } else {
+        await _restartForConfiguration();
+      }
+      return;
+    }
     final epoch = ++_probeEpoch;
+    _appliedTag = null;
     final tag = selected?.tag, group = _profiles?.mainTag;
     _phase(RoutePhase.checking, tag);
     final ready = _readiness ??= _ready(core);
@@ -728,7 +981,22 @@ class AppController extends ChangeNotifier {
     final write = _selectorTail.then((_) async {
       if (!_current(epoch, core, tag)) return false;
       try {
-        return await core.select(group, tag);
+        final applied = await core.select(group, tag);
+        if (applied && _current(epoch, core, tag)) {
+          // Persist only a selector acknowledged by THIS running native session.
+          final control = _control;
+          if (control != null && _device?.system == CoreSystem.android) {
+            var saved = false;
+            try {
+              saved = await engine.rememberSelection(control: control, since: since,
+                group: group, tag: tag, title: selected?.title ?? '');
+            } on Exception {
+              // The live route can still be measured, but recovery was not saved.
+            }
+            if (!saved && _current(epoch, core, tag)) _tell(NoticeCode.notSaved, bad: true);
+          }
+        }
+        return applied;
       } on Exception {
         return false;
       }
@@ -739,16 +1007,13 @@ class AppController extends ChangeNotifier {
     if (!applied) {
       if (restartOnMissing) {
         // The refreshed subscription may contain a profile that isn't in the running core.
-        final stopRun = _run + 1;
-        await disconnect();
-        if (_gone || _run != stopRun || !signedIn || selected?.tag != tag || link != LinkState.off) return;
-        reconnecting = true;
-        await connect();
+        await _restartForConfiguration();
       } else {
         _phase(RoutePhase.unavailable, tag);
       }
       return;
     }
+    _appliedTag = tag;
     await _probeRoute(core, tag, epoch);
   }
 
@@ -786,6 +1051,10 @@ class AppController extends ChangeNotifier {
     _probeEpoch++;
     _routePhase = RoutePhase.none;
     _routeTag = null;
+    _routeCheckedAt = null;
+    _appliedTag = null;
+    _routeRecheck?.cancel();
+    _routeRecheck = null;
     _readiness = null;
     _selectorTail = Future.value(false);
     unawaited(_speed?.cancel());
@@ -799,6 +1068,9 @@ class AppController extends ChangeNotifier {
     _patience?.cancel();
     _dropCore();
     _control = null;
+    _runningRevision = null;
+    _legacyWithoutCatalogue = false;
+    _networkRevision = 0;
     link = LinkState.off;
     reconnecting = false;
     since = null;
@@ -899,7 +1171,7 @@ class AppController extends ChangeNotifier {
       // last evidence no longer agrees with the new full-path sample, recheck that route.
       final sample = pings.value[routeTag]?.state;
       if ((routeVerified && sample == PingState.silent) || (routeSilent && sample == PingState.reached)) {
-        unawaited(recheckRoute());
+        unawaited(recheckRoute(explicit: false));
       }
     }
   }
@@ -952,6 +1224,8 @@ class AppController extends ChangeNotifier {
         'appearance': _settings.appearance.name,
         'route': phase.name,
         'sessionStart': since?.millisecondsSinceEpoch.toString() ?? '',
+        'networkRevision': '$_networkRevision',
+        'routeCheckedAt': _routeCheckedAt?.millisecondsSinceEpoch.toString() ?? '',
       },
     );
   }
@@ -964,7 +1238,9 @@ class AppController extends ChangeNotifier {
       if (update == null && !quiet) _tell(NoticeCode.upToDate);
       _changed();
     } on NetworkFailure {
+      update = null;
       if (!quiet) _tell(NoticeCode.updateFailed, bad: true);
+      _changed();
     }
   }
 

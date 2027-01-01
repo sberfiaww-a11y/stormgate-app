@@ -21,18 +21,24 @@ enum EngineFailure {
 }
 
 class EngineEvent {
-  const EngineEvent(this.state, {this.since, this.failure});
+  const EngineEvent(this.state, {this.since, this.failure, this.networkRevision = 0, this.routeInvalidated = false, this.configurationRevision});
 
   final LinkState state;
 
   /// Начало соединения. Его хранит служба, поэтому таймер переживает закрытие экрана.
   final DateTime? since;
   final EngineFailure? failure;
+  final int networkRevision;
+  /// A native underlying-network change invalidates evidence, not the native tunnel.
+  final bool routeInvalidated;
+  /// Opaque catalogue digest of the running native plan, unavailable for legacy plans.
+  final String? configurationRevision;
 }
 
 class StartRequest {
   const StartRequest({
     required this.config,
+    required this.configurationRevision,
     required this.mode,
     required this.control,
     required this.title,
@@ -41,6 +47,7 @@ class StartRequest {
   });
 
   final Map<String, Object?> config;
+  final String configurationRevision;
   final TunnelMode mode;
   final ControlPort control;
 
@@ -113,6 +120,11 @@ abstract interface class VpnEngine {
   Future<bool> prepare(TunnelMode mode);
   Future<void> start(StartRequest request);
   Future<void> stop();
+
+  /// Remember an acknowledged selector in the current native recovery plan.
+  /// Non-persistent engines need do nothing.
+  Future<bool> rememberSelection({required ControlPort control, required DateTime? since,
+    required String group, required String tag, required String title});
 
   /// Подписи уведомления и трея после смены языка или профиля.
   Future<void> describe({required String title, required Map<String, String> labels});

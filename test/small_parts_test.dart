@@ -179,7 +179,7 @@ void main() {
           const HttpReply(302, '', {'location': 'https://downloads.owner.co.uk/other.json'}),
         ]);
       final api = UpdateApi(server.send, source.toString(), downloadOrigin: extra.toString());
-      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
       expect(server.asked.length, 1);
       server.on('/latest.json', [const HttpReply(200, '{"version":"2.0.0","android":{"url":"https://downloads.owner.co.uk/build.apk"}}')]);
       expect((await api.check(current: '1.0.0', system: 'android'))!.url, Uri.parse('https://downloads.owner.co.uk/build.apk'));
@@ -229,14 +229,14 @@ void main() {
       server.on('/latest.json', [
         const HttpReply(302, '', {'location': 'http://objects.stormgate.test/file'}),
       ]);
-      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
       server.on('/latest.json', [
         const HttpReply(302, '', {'location': 'https://evil.example/file'}),
       ]);
-      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
       server.on('/latest.json', [const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://evil.example/a.apk"}}')]);
-      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
-      expect(await UpdateApi(server.send, '').check(current: '1.0.0', system: 'android'), isNull);
+      await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
+      await expectLater(UpdateApi(server.send, '').check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
       server.on('/latest.json', [const HttpReply(404, '')]);
       await expectLater(api.check(current: '1.0.0', system: 'android'), throwsA(isA<NetworkFailure>()));
     });

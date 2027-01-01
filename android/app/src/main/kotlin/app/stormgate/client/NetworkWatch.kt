@@ -28,6 +28,7 @@ class NetworkWatch(private val service: VpnService) {
     private val thread = HandlerThread("stormgate-network").apply { start() }
     private val handler = Handler(thread.looper)
     private var started = false
+    private var validated: Boolean? = null
 
     @Volatile
     var current: Network? = null
@@ -44,17 +45,36 @@ class NetworkWatch(private val service: VpnService) {
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            current = network
+            if (current != network) {
+                current = network
+                validated = null
+                Tunnel.networkChanged()
+            }
             tell()
         }
 
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (network == current) {
+                val next = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated != next) {
+                    validated = next
+                    Tunnel.networkChanged()
+                }
+            }
+        }
+
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            if (network == current) tell()
+            if (network == current) {
+                Tunnel.networkChanged()
+                tell()
+            }
         }
 
         override fun onLost(network: Network) {
             if (network == current) {
                 current = null
+                validated = null
+                Tunnel.networkChanged()
                 tell()
             }
         }
@@ -87,6 +107,7 @@ class NetworkWatch(private val service: VpnService) {
             runCatching { connectivity.unregisterNetworkCallback(callback) }
         }
         current = null
+        validated = null
     }
 
     fun release() {

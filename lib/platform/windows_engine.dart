@@ -201,6 +201,10 @@ class WindowsEngine implements VpnEngine {
   }
 
   @override
+  Future<bool> rememberSelection({required ControlPort control, required DateTime? since,
+    required String group, required String tag, required String title}) async => true;
+
+  @override
   Future<void> describe({required String title, required Map<String, String> labels}) =>
       _channel.invokeMethod<void>('tray', {'title': title, ...labels});
 

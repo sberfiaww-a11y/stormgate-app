@@ -94,7 +94,11 @@ class TunnelService : VpnService(), CommandServerHandler {
             try {
                 if (prepare(this) != null) return@runWorker close("permission")
                 // Без сохранённой копии соединение работает, система лишь не сможет восстановить его сама.
-                if (given != null) runCatching { stored.write(given.encode()) }.onFailure { Tunnel.log("Хранилище: ${it.javaClass.simpleName}") }
+                val saved = if (given == null) true else runCatching { stored.write(given.encode()) }.onFailure {
+                    // Do not leave the previous account/route as the recovery plan.
+                    runCatching { stored.delete() }
+                    Tunnel.log("Recovery plan was not saved")
+                }.isSuccess
                 Core.setup(this)
                 network.start()
                 val server = core ?: CommandServer(this, CorePlatform(this, network)).also { core = it }
@@ -108,7 +112,7 @@ class TunnelService : VpnService(), CommandServerHandler {
                     // Stop may have been tapped on the ongoing notification while start was
                     // completing. Never publish ON or revive the persisted opt-in after Stop.
                     if (!shuttingDown.get()) {
-                        setWanted(this, true)
+                        setWanted(this, saved)
                         Tunnel.set(Phase.on, plan)
                     }
                 }
@@ -262,6 +266,31 @@ class TunnelService : VpnService(), CommandServerHandler {
             if (Tunnel.phase == Phase.off) return done()
             Tunnel.whenOff(done)
             context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_STOP))
+        }
+
+        /** Main-thread transaction after the core acknowledges a selector write.
+         * The initial writer finishes before Phase.on; explicit Stop/Forget and this transaction
+         * run on the main thread. Never allow a stale session to replace a new plan.
+         */
+        fun rememberSelection(context: Context, port: Int?, secret: String?, since: Long?,
+                              group: String?, tag: String?, title: String?): Boolean {
+            val current = Tunnel.plan ?: return false
+            if (Tunnel.phase != Phase.on || current.port != port || current.secret != secret ||
+                Tunnel.since != since || group == null || tag == null || title == null) return false
+            val next = current.withSelection(group, tag, title) ?: return false
+            val file = SecretFile(context, PLAN_FILE)
+            return try {
+                file.write(next.encode())
+                setWanted(context, true)
+                Tunnel.remember(next)
+                true
+            } catch (_: Exception) {
+                // The live selector was acknowledged, but a stale recovery plan could restore
+                // a different country. Disable restoration instead of retaining that stale plan.
+                setWanted(context, false)
+                runCatching { file.delete() }
+                false
+            }
         }
 
         fun forget(context: Context) {

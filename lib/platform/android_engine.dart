@@ -39,6 +39,7 @@ class AndroidEngine implements VpnEngine {
     if (event is! Map) return;
     switch (event['type']) {
       case 'state':
+      case 'network':
         _states.add(_event(event));
       case 'link':
         _links.add('${event['url']}');
@@ -53,6 +54,11 @@ class AndroidEngine implements VpnEngine {
       LinkState.values.firstWhere((state) => state.name == map['state'], orElse: () => LinkState.off),
       since: since is int && since > 0 ? DateTime.fromMillisecondsSinceEpoch(since) : null,
       failure: _failure(map['failure']),
+      networkRevision: map['networkRevision'] is int ? map['networkRevision'] as int : 0,
+      routeInvalidated: map['type'] == 'network',
+      configurationRevision: map['configurationRevision'] is String &&
+        RegExp(r'^[a-f0-9]{64}$').hasMatch(map['configurationRevision'] as String)
+        ? map['configurationRevision'] as String : null,
     );
   }
 
@@ -94,6 +100,7 @@ class AndroidEngine implements VpnEngine {
     try {
       await _channel.invokeMethod<void>('start', {
         'config': jsonEncode(request.config),
+        'configurationRevision': request.configurationRevision,
         'title': request.title,
         'port': request.control.port,
         'secret': request.control.secret,
@@ -105,6 +112,14 @@ class AndroidEngine implements VpnEngine {
 
   @override
   Future<void> stop() => _channel.invokeMethod<void>('stop');
+
+  @override
+  Future<bool> rememberSelection({required ControlPort control, required DateTime? since,
+    required String group, required String tag, required String title}) async =>
+      await _channel.invokeMethod<bool>('rememberSelection', {
+        'port': control.port, 'secret': control.secret,
+        'sessionStart': since?.millisecondsSinceEpoch, 'group': group, 'tag': tag, 'title': title,
+      }) ?? false;
 
   @override
   Future<void> describe({required String title, required Map<String, String> labels}) =>

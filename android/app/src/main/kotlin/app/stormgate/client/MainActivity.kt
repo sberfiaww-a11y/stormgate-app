@@ -87,6 +87,8 @@ class MainActivity : FlutterActivity() {
                     title = call.argument<String>("title")!!,
                     port = call.argument<Int>("port")!!,
                     secret = call.argument<String>("secret")!!,
+                    configurationRevision = call.argument<String>("configurationRevision")
+                        ?.takeIf { it.matches(Regex("[a-f0-9]{64}")) },
                 )
                 try {
                     TunnelService.start(this, plan)
@@ -97,6 +99,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
             "stop" -> TunnelService.stop(this) { result.success(null) }
+            "rememberSelection" -> result.success(TunnelService.rememberSelection(this,
+                call.argument<Int>("port"), call.argument<String>("secret"), call.argument<Long>("sessionStart"),
+                call.argument<String>("group"), call.argument<String>("tag"), call.argument<String>("title")))
             "describe" -> {
                 val labels = LABELS.associateWith { call.argument<String>(it).orEmpty() }
                 // Dart may have obtained evidence before the service restarted. Only accept
@@ -104,8 +109,14 @@ class MainActivity : FlutterActivity() {
                 val sameSession = Tunnel.phase == Phase.on &&
                     call.argument<String>("state") == "on" &&
                     call.argument<String>("sessionStart")?.toLongOrNull() == Tunnel.since
-                Tunnel.labels = if (sameSession) labels else labels - "on"
-                Tunnel.routeVerified = sameSession && call.argument<String>("route") == "verified"
+                val sameNetwork = sameSession &&
+                    call.argument<String>("networkRevision")?.toLongOrNull() == Tunnel.networkRevision
+                val claimsVerified = call.argument<String>("route") == "verified"
+                val checkedAt = call.argument<String>("routeCheckedAt")?.toLongOrNull()
+                val age = checkedAt?.let { System.currentTimeMillis() - it }
+                val fresh = sameNetwork && claimsVerified && age != null && age in 0L until 120_000L
+                val safeLabels = if (sameNetwork && (!claimsVerified || fresh)) labels else labels - "on"
+                Tunnel.describe(safeLabels, if (fresh) checkedAt!! + 120_000L else null)
                 if (sameSession || Tunnel.phase != Phase.on) {
                     Tunnel.rename(call.argument<String>("title").orEmpty())
                 } else {

@@ -2,7 +2,26 @@
 /// и сборка проверяет их командой `sing-box check` той же версии, что входит в приложение.
 library;
 
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
 import 'profiles.dart';
+
+/// Local comparison only: no raw endpoints, credentials or catalogue data leave the engine IPC.
+/// The runtime selector choice and temporary control port are deliberately not part of this revision.
+String configurationRevision(ProfileSet profiles) {
+  Object? canonical(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.cast<String>().toList()..sort();
+      return {for (final key in keys) key: canonical(value[key])};
+    }
+    if (value is List) return [for (final item in value) canonical(item)];
+    return value;
+  }
+  return sha256.convert(utf8.encode(jsonEncode(canonical({
+    'main': profiles.mainTag, 'outbounds': profiles.outbounds,
+  })))).toString();
+}
 
 enum TunnelMode {
   /// Весь трафик устройства через виртуальный адаптер.

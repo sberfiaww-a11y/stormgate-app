@@ -6,6 +6,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <optional>
 #include <thread>
 
@@ -20,6 +21,8 @@ constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT_PTR kShowTimer = 1;
 constexpr UINT_PTR kLeaveTimer = 2;
 constexpr UINT_PTR kTrayRetryTimer = 3;
+constexpr UINT_PTR kProofTimer = 4;
+constexpr ULONGLONG kProofLifetimeMs = 120000;
 constexpr UINT kTrayRetryLimit = 2000;
 constexpr UINT kShowLimit = 6000;    // окно покажется, даже если первый кадр задержался
 constexpr UINT kLeaveLimit = 12000;  // столько ждём, пока приложение снимет соединение перед выходом
@@ -66,6 +69,23 @@ const flutter::EncodableValue* Find(const flutter::EncodableValue* map, const ch
 std::wstring Text(const flutter::EncodableValue* value) {
   const auto* text = value == nullptr ? nullptr : std::get_if<std::string>(value);
   return text == nullptr ? std::wstring() : Wide(*text);
+}
+
+// A stale Flutter label must not keep the tray green while the isolate is asleep or hung.
+UINT ProofRemaining(const std::wstring& raw) {
+  if (raw.empty()) return 0;
+  wchar_t* end = nullptr;
+  const ULONGLONG checked = std::wcstoull(raw.c_str(), &end, 10);
+  if (checked == 0 || end == nullptr || *end != L'\0') return 0;
+  FILETIME file_time;
+  ::GetSystemTimeAsFileTime(&file_time);
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = file_time.dwLowDateTime;
+  ticks.HighPart = file_time.dwHighDateTime;
+  constexpr ULONGLONG kEpochOffsetMs = 11644473600000ULL;
+  const ULONGLONG now = ticks.QuadPart / 10000ULL - kEpochOffsetMs;
+  if (checked > now || now - checked >= kProofLifetimeMs) return 0;
+  return static_cast<UINT>(kProofLifetimeMs - (now - checked));
 }
 
 bool Flag(const flutter::EncodableValue* value) {
@@ -186,6 +206,7 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noe
       ::KillTimer(window, wparam);
       if (wparam == kShowTimer && awake_) Show();
       if (wparam == kLeaveTimer) ::DestroyWindow(window);
+      if (wparam == kProofTimer) ExpireRoute();
       if (wparam == kTrayRetryTimer && !tray_.Restore()) {
         if (!awake_) Show();
         ::SetTimer(window, kTrayRetryTimer, kTrayRetryLimit, nullptr);
@@ -401,6 +422,18 @@ void App::Save(const Value* arguments, Result result) {
   });
 }
 
+void App::ExpireRoute() {
+  ::KillTimer(window_, kProofTimer);
+  if (last_tray_labels_.on) {
+    // A queued WM_TIMER from the previous proof must not invalidate a newer one.
+    const UINT remaining = ProofRemaining(proof_checked_at_);
+    if (remaining > 0 && ::SetTimer(window_, kProofTimer, remaining, nullptr) != 0) return;
+    last_tray_labels_.on = false;
+    last_tray_labels_.status = route_unavailable_;
+    tray_.Describe(last_tray_labels_);
+  }
+}
+
 void App::Describe(const Value* arguments) {
   const std::wstring state = Text(Find(arguments, "state"));
   busy_ = !state.empty() && state != L"off";
@@ -413,7 +446,10 @@ void App::Describe(const Value* arguments) {
   const bool ready = Text(Find(arguments, "ready")) == L"true";
   toggle_enabled_ = ready && !leaving_ && state != L"stopping" &&
       (busy_ || Text(Find(arguments, "signedIn")) == L"true");
-  labels.on = running && Text(Find(arguments, "route")) == L"verified";
+  const bool claims_verified = running && Text(Find(arguments, "route")) == L"verified";
+  proof_checked_at_ = Text(Find(arguments, "routeCheckedAt"));
+  const UINT remaining = claims_verified ? ProofRemaining(proof_checked_at_) : 0;
+  labels.on = remaining > 0;
   labels.active = busy_;
   labels.toggle_enabled = toggle_enabled_;
   labels.location = Text(Find(arguments, "title"));
@@ -422,6 +458,14 @@ void App::Describe(const Value* arguments) {
   labels.open = Text(Find(arguments, "open"));
   labels.quit = Text(Find(arguments, "quit"));
   labels.hint = Text(Find(arguments, "hint"));
+  route_unavailable_ = Text(Find(arguments, "unavailable"));
+  if (claims_verified && !labels.on) labels.status = route_unavailable_;
+  ::KillTimer(window_, kProofTimer);
+  if (labels.on && ::SetTimer(window_, kProofTimer, remaining, nullptr) == 0) {
+    labels.on = false;
+    labels.status = route_unavailable_;
+  }
+  last_tray_labels_ = labels;
   tray_.Describe(labels);
   if (!tray_.Available()) {
     if (!awake_) Show();

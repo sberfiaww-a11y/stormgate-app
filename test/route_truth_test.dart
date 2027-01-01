@@ -64,7 +64,10 @@ void main() {
     await c.select(chosen);
     await Bench.calm();
     expect(c.routePhase, RoutePhase.unavailable, reason: 'a selection without a handle must not leave a permanent spinner');
-    b.engine.running = RunningTunnel(event: event, control: const ControlPort(41001, 'fixture'));
+    b.engine.running = RunningTunnel(
+      event: EngineEvent(LinkState.on, since: event.since, configurationRevision: configurationRevision(c.profiles!)),
+      control: const ControlPort(41001, 'fixture'),
+    );
     c.setVisible(false);
     c.setVisible(true);
     await Bench.calm();
@@ -84,7 +87,7 @@ void main() {
     final next = _ScriptedCore();
     b.cores.add(next);
     b.engine.running = RunningTunnel(
-      event: EngineEvent(LinkState.on, since: now),
+      event: EngineEvent(LinkState.on, since: now, configurationRevision: configurationRevision(c.profiles!)),
       control: const ControlPort(41002, 'fixture-next'),
     );
     b.engine.emit(const EngineEvent(LinkState.connecting));

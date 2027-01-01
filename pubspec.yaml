@@ -13,6 +13,7 @@ dependencies:
     sdk: flutter
   # Единственный внешний пакет: ключи подписки лежат в Keystore и в защищённом хранилище Windows.
   flutter_secure_storage: 11.2.0
+  crypto: 3.0.8
 
 dev_dependencies:
   flutter_test:
