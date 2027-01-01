@@ -34,22 +34,19 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _code = TextEditingController();
   final FocusNode _focus = FocusNode();
-  late final AppLifecycleListener _lifecycle;
   LoginFailure? _failure;
   bool _busy = false;
 
-  /// Код, который сервер уже отклонил. Второй раз из буфера обмена он сам не подставится.
-  String _refused = '';
+  // Explicit Paste only fills the form. The user checks the code and presses Sign in.
+  bool _prefilling = false;
 
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onResume: () => unawaited(_peek()));
     _code.addListener(_edited);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _offer();
-      unawaited(_peek());
     });
   }
 
@@ -63,7 +60,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
-    _lifecycle.dispose();
     _code.dispose();
     _focus.dispose();
     super.dispose();
@@ -84,19 +80,6 @@ class _LoginScreenState extends State<LoginScreen> {
     selection: TextSelection.collapsed(offset: code.length),
   );
 
-  /// Клиент вернулся из Telegram со скопированным кодом. Берём только точный код: чужой текст из буфера не читаем дальше.
-  Future<void> _peek() async {
-    if (_busy || _code.text.isNotEmpty) return;
-    try {
-      if (!await Clipboard.hasStrings()) return;
-      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim() ?? '';
-      if (!mounted || _busy || _code.text.isNotEmpty || text == _refused || !isLoginCode(text)) return;
-      _put(text);
-    } on PlatformException {
-      // Буфер занят другой программой. Код можно ввести вручную.
-    }
-  }
-
   Future<void> _paste() async {
     String text;
     try {
@@ -104,13 +87,14 @@ class _LoginScreenState extends State<LoginScreen> {
     } on PlatformException {
       text = '';
     }
-    if (!mounted) return;
+    if (!mounted || _busy || widget.entered) return;
     final code = loginCodeFrom(text);
     if (code == null) return _focus.requestFocus();
-    if (code == _code.text) {
-      await _submit(code);
-    } else {
+    _prefilling = true;
+    try {
       _put(code);
+    } finally {
+      _prefilling = false;
     }
   }
 
@@ -128,7 +112,6 @@ class _LoginScreenState extends State<LoginScreen> {
       _failure = failure;
     });
     if (failure?.error == LoginError.invalidCode) {
-      _refused = code;
       _code.clear();
       setState(() => _failure = failure);
       _focus.requestFocus();
@@ -246,7 +229,9 @@ class _LoginScreenState extends State<LoginScreen> {
               failed: failure != null,
               enabled: !_busy && !widget.entered,
               well: panel,
-              onFilled: (code) => unawaited(_submit(code)),
+              onFilled: (code) {
+                if (!_prefilling) unawaited(_submit(code));
+              },
             ),
             // Inclusive motion: an inline validation error reflows once, even with animations disabled.
             failure == null

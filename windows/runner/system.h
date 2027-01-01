@@ -18,7 +18,10 @@ Device ReadDevice();
 
 // Запускает StormGateCore.exe. При elevated Windows спрашивает права администратора, поэтому вызов может ждать ответа
 // человека. Результат: ok, declined, missing или failed.
-std::string LaunchHelper(HWND owner, bool elevated, const std::wstring& arguments);
+std::string LaunchHelper(HWND owner, bool elevated, const std::wstring& arguments, bool wait = false);
+
+// Explicit normal-user cleanup before removing the machine-wide installation.
+bool PrepareUserRemoval();
 
 // Возвращает прежний прокси, если прошлый раз завершился сбоем.
 void RepairProxy();

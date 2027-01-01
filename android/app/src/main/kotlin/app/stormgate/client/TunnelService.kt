@@ -72,9 +72,10 @@ class TunnelService : VpnService(), CommandServerHandler {
                 close(null)
                 return START_NOT_STICKY
             }
-            ACTION_START -> open(Tunnel.plan)
-            // Постоянная VPN: систему просили держать туннель всегда.
-            SERVICE_INTERFACE -> open(null)
+            ACTION_START -> Tunnel.plan?.let(::open) ?: close(null)
+            // Respect the durable opt-out even for an OS always-on request:
+            // a failed/deleted or signed-out account plan must never revive.
+            SERVICE_INTERFACE -> if (wanted(this)) open(null) else close(null)
             // Процесс завершила система. Восстанавливаем соединение, только если его не выключал сам клиент.
             else -> if (wanted(this)) open(null) else close(null)
         }
@@ -86,12 +87,23 @@ class TunnelService : VpnService(), CommandServerHandler {
         Tunnel.set(Phase.connecting, given)
         runWorker {
             if (shuttingDown.get()) return@runWorker
-            val plan = given ?: Plan.decode(stored.read())?.onPort(freePort())
-            if (plan == null) {
-                close(null)
-                return@runWorker
-            }
             try {
+                val plan = given ?: run {
+                    val restored = Plan.decode(stored.read())
+                    if (restored == null) {
+                        forget(this)
+                        return@runWorker close(null)
+                    }
+                    val port = freePort()
+                    try {
+                        restored.onPort(port)
+                    } catch (badPlan: Exception) {
+                        // Never leave an incompatible recovery configuration to
+                        // crash every sticky restart.
+                        runCatching { forget(this) }
+                        throw badPlan
+                    }
+                }
                 if (prepare(this) != null) return@runWorker close("permission")
                 // Без сохранённой копии соединение работает, система лишь не сможет восстановить его сама.
                 val saved = if (given == null) true else runCatching { stored.write(given.encode()) }.onFailure {
@@ -262,10 +274,15 @@ class TunnelService : VpnService(), CommandServerHandler {
         }
 
         /** [done] вызывается, когда туннель действительно закрыт: до этого новое соединение начинать нельзя. */
-        fun stop(context: Context, done: () -> Unit) {
-            if (Tunnel.phase == Phase.off) return done()
-            Tunnel.whenOff(done)
+        fun stop(context: Context, done: (Boolean) -> Unit) {
+            // Always close a running tunnel even if disk persistence fails.
+            // Confirm the opt-out after native cleanup, not before a worker
+            // finishing an earlier start could re-enable it.
+            setWanted(context, false)
+            fun finished() = done(state(context).edit().putBoolean(WANTED, false).commit())
+            if (Tunnel.phase == Phase.off) return finished()
             context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_STOP))
+            Tunnel.whenOff { finished() }
         }
 
         /** Main-thread transaction after the core acknowledges a selector write.
@@ -294,8 +311,9 @@ class TunnelService : VpnService(), CommandServerHandler {
         }
 
         fun forget(context: Context) {
-            setWanted(context, false)
+            val disabled = state(context).edit().putBoolean(WANTED, false).commit()
             SecretFile(context, PLAN_FILE).delete()
+            check(disabled) { "Recovery opt-out was not saved" }
         }
 
         private fun state(context: Context) = context.getSharedPreferences(STATE, Context.MODE_PRIVATE)

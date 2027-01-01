@@ -65,7 +65,11 @@ bool _shut(AppController controller) => controller.account != null && !controlle
 
 /// Access actions come exclusively from this account's real links.
 String? _accessLink(AppController controller) {
-  final url = controller.account?.state == AccessState.deviceLimit ? controller.session?.devicesUrl : controller.session?.renewUrl;
+  final url = switch (controller.account?.state) {
+    AccessState.deviceLimit => controller.session?.devicesUrl,
+    AccessState.paused => controller.session?.helpUrl,
+    _ => controller.session?.renewUrl,
+  };
   return url == null || url.isEmpty ? null : url;
 }
 
@@ -114,6 +118,7 @@ PowerButton _power(
   final label = switch (controller.link) {
     LinkState.off when shut && url == null => strings.refresh,
     LinkState.off when devices => strings.manageDevices,
+    LinkState.off when shut && controller.account!.state == AccessState.paused => strings.support,
     LinkState.off when shut => strings.renew,
     LinkState.off when controller.linkProblem != null => strings.retry,
     LinkState.off => strings.connect,

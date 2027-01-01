@@ -23,6 +23,6 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE NOMINMAX _WIN32_WINNT=0x0A00)
 
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE dwmapi.lib bcrypt.lib comdlg32.lib shell32.lib advapi32.lib ole32.lib)
+target_link_libraries(${BINARY_NAME} PRIVATE dwmapi.lib bcrypt.lib comdlg32.lib shell32.lib advapi32.lib ole32.lib uuid.lib)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 add_dependencies(${BINARY_NAME} flutter_assemble)

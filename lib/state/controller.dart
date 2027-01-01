@@ -64,6 +64,8 @@ enum NoticeCode {
   coreFailed,
   afterReconnect,
   notSaved,
+  routeNotSaved,
+  signOutFailed,
   upToDate,
   updateFailed,
   exportFailed,
@@ -148,10 +150,12 @@ class AppController extends ChangeNotifier {
   int? _restartOwner;
   bool get _restartPending => _restartOwner == _accountEpoch;
   bool _visible = true;
+  bool _nativeRestoreAllowed = true;
   bool _gone = false;
 
   /// Номер попытки соединения. Ответ, который пришёл после отмены, узнаётся по устаревшему номеру.
   int _run = 0;
+  int? _localStartRun;
   int _probeEpoch = 0;
   int _attachmentEpoch = 0;
   RoutePhase _routePhase = RoutePhase.none;
@@ -163,7 +167,8 @@ class AppController extends ChangeNotifier {
   (int, Future<bool>)? _asking;
   int _accountEpoch = 0;
   int _loginIntent = 0;
-  Future<void>? _signingOut;
+  Future<bool>? _signingOut;
+  Future<bool>? _blockingAccess;
   Future<void>? _vaultTail;
 
   bool _ownsAccount(int epoch, Uri subscription) =>
@@ -198,6 +203,7 @@ class AppController extends ChangeNotifier {
   /// Independent of the last catalogue ping, which may have been measured without a tunnel.
   RoutePhase get routePhase {
     if (link != LinkState.on) return RoutePhase.none;
+    if (!hasAccess) return RoutePhase.unavailable;
     if (_routeTag != selected?.tag) return RoutePhase.checking;
     final checked = _routeCheckedAt;
     final age = checked == null ? null : _clock().difference(checked);
@@ -278,14 +284,21 @@ class AppController extends ChangeNotifier {
       _startup(BootStage.account);
       _settings = await store.load().timeout(localLimit);
       if (_gone || _quitting) return;
-      final restored = Session.decode(await _vaultOp(() => vault.read(_sessionKey)).timeout(localLimit));
+      if (_settings.logoutPending) {
+        if (!await _clearAccount(quiet: true).timeout(localLimit)) throw const NetworkFailure();
+      }
+      // Non-mutating reads must not queue behind a timed-out read. Account epoch and
+      // the bounded result guard prevent a late response from restoring old state.
+      final restored = Session.decode(await vault.read(_sessionKey).timeout(localLimit));
       if (_gone || _quitting) return;
       if (accountEpoch == _accountEpoch) {
         _session = restored;
         _profiles = null;
         if (restored != null) {
-          final packed = await _vaultOp(() => vault.read(_profilesKey)).timeout(localLimit);
-          if (_ownsAccount(accountEpoch, restored.subscriptionUrl)) _restoreProfiles(packed);
+          if (restored.account.usable(_clock())) {
+            final packed = await vault.read(_profilesKey).timeout(localLimit);
+            if (_ownsAccount(accountEpoch, restored.subscriptionUrl)) _restoreProfiles(restored, packed);
+          }
         }
       }
       if (_gone || _quitting) return;
@@ -320,11 +333,17 @@ class AppController extends ChangeNotifier {
         await engine.stop().timeout(localLimit);
         if (_gone || _quitting) return;
         if (attachedEpoch == _accountEpoch && _session == null) await engine.forget().timeout(localLimit);
+      } else if (attachedSession != null && !hasAccess) {
+        if (!await _stopForNoAccess().timeout(localLimit)) throw const NetworkFailure();
       } else if (attachedSession != null) {
+        final attachment = _attachmentEpoch;
         final running = await engine.attach().timeout(localLimit);
         if (_gone || _quitting) return;
-        if (running != null && _ownsAccount(attachedEpoch, attachedSession.subscriptionUrl)) {
+        if (running != null && attachment == _attachmentEpoch && _ownsAccount(attachedEpoch, attachedSession.subscriptionUrl)) {
           _control = running.control;
+          if (running.event.state == LinkState.on && running.control == null) {
+            link = LinkState.connecting; // ON resnapshot may still need its local handle.
+          }
           _heard(running.event);
         }
       }
@@ -376,8 +395,8 @@ class AppController extends ChangeNotifier {
     if (!_gone && !_quitting) await checkUpdate(quiet: true);
   }
 
-  void _restoreProfiles(String? packed) {
-    final body = unpackBody(packed);
+  void _restoreProfiles(Session owner, String? packed) {
+    final body = unpackOwnedBody(owner.cacheId, packed);
     if (body == null) return;
     try {
       _profiles = parseSubscription(body).profiles;
@@ -420,7 +439,9 @@ class AppController extends ChangeNotifier {
     final device = _device;
     final intent = ++_loginIntent;
     offeredCode = null;
-    if (device == null) return const LoginFailure(LoginError.server);
+    if (device == null || !booted) return const LoginFailure(LoginError.server);
+    if (_settings.logoutPending && !await _clearAccount(quiet: true)) return const LoginFailure(LoginError.server);
+    if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
     final Session session;
     try {
       session = await _auth.exchange(
@@ -436,17 +457,18 @@ class AppController extends ChangeNotifier {
       return failure;
     }
     if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
-    await _signingOut;
+    if (await _signingOut == false) return const LoginFailure(LoginError.server);
     if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
-    if (signedIn) await _clearAccount(quiet: true);
+    if (signedIn && !await _clearAccount(quiet: true)) return const LoginFailure(LoginError.server);
     if (!_ownsLogin(intent)) return const LoginFailure(LoginError.server);
     final epoch = ++_accountEpoch;
     journal.add('Вход выполнен');
-    _session = session;
+    final owned = session.withCacheId(randomKey());
+    _session = owned;
     _profiles = null;
     pings.value = const {};
-    if (!await _keep(epoch, session.subscriptionUrl, _sessionKey, session.encode()) ||
-        !_ownsAccount(epoch, session.subscriptionUrl)) {
+    await _keep(epoch, owned.subscriptionUrl, _sessionKey, owned.encode());
+    if (!_ownsAccount(epoch, owned.subscriptionUrl)) {
       return const LoginFailure(LoginError.server);
     }
     _changed();
@@ -460,21 +482,22 @@ class AppController extends ChangeNotifier {
     if (code == null) return null;
     final intent = _loginIntent + 1;
     final failure = await login(code);
-    if (failure != null && _ownsLogin(intent)) _tell(NoticeCode.replaceFailed, bad: true);
+    if (failure != null && _ownsLogin(intent) && !_settings.logoutPending) _tell(NoticeCode.replaceFailed, bad: true);
     return failure;
   }
 
-  Future<void> signOut({bool quiet = false}) {
+  Future<bool> signOut({bool quiet = false}) {
     ++_loginIntent; // Explicit logout also cancels exchange requests still in flight.
     return _clearAccount(quiet: quiet);
   }
 
-  Future<void> _clearAccount({bool quiet = false}) {
+  Future<bool> _clearAccount({bool quiet = false}) {
     if (_signingOut != null) return _signingOut!;
     final epoch = ++_accountEpoch;
     _restartOwner = null;
     _restartAgain = false;
     ++_run; // Invalidate pending launches and automatic restarts before awaiting native stop.
+    _nativeRestoreAllowed = false;
     ++_probeEpoch;
     ++_attachmentEpoch;
     _session = null;
@@ -483,7 +506,7 @@ class AppController extends ChangeNotifier {
     linkProblem = null;
     reconnecting = false;
     pings.value = const {};
-    _settings = _settings.copyWith(selected: '', favorites: {}, recent: [], pinned: '', lastConnected: '');
+    _settings = _settings.copyWith(logoutPending: true, selected: '', favorites: {}, recent: [], pinned: '', lastConnected: '');
     journal.clear();
     // Reserve the clear's place synchronously after existing writes, but do not
     // delete durable account credentials while the old native sticky plan can
@@ -492,8 +515,15 @@ class AppController extends ChangeNotifier {
     final clearing = _vaultOp(() async {
       if (await nativeClean.future) await vault.clear();
     });
-    final transition = Future<void>.microtask(() async {
+    final transition = Future<bool>.microtask(() async {
       try {
+        // Save the marker before touching native state or credentials. Even if
+        // deletion fails halfway, boot will retry cleanup rather than sign in.
+        try {
+          await _store?.save(_settings, durable: true);
+        } on Exception {
+          // Still try to stop and clear; a successful clear is the safer fallback.
+        }
         if (_device?.system == CoreSystem.android && link == LinkState.off) {
           await engine.stop(); // Native service may still own a tunnel not yet observed by Dart.
         } else {
@@ -501,16 +531,24 @@ class AppController extends ChangeNotifier {
         }
         await engine.forget();
         nativeClean.complete(true);
-      } catch (_) {
-        nativeClean.complete(false);
-        rethrow;
-      }
-      await clearing;
-      await _store?.save(_settings);
-      if (!_gone && epoch == _accountEpoch) {
-        journal.clear();
-        _changed();
-        if (!quiet) unawaited(_describe());
+        await clearing;
+        final completed = _settings.copyWith(logoutPending: false);
+        await _store?.save(completed, durable: true);
+        _settings = completed;
+        if (!_gone && epoch == _accountEpoch) {
+          journal.clear();
+          _changed();
+          if (!quiet) unawaited(_describe());
+        }
+        return true;
+      } on Exception {
+        if (!nativeClean.isCompleted) nativeClean.complete(false);
+        // Preserve the pending marker and never authorize replacement when cleanup failed.
+        if (!_gone && epoch == _accountEpoch) {
+          _tell(NoticeCode.signOutFailed, bad: true);
+          _changed();
+        }
+        return false;
       }
     });
     _signingOut = transition.whenComplete(() => _signingOut = null);
@@ -526,6 +564,7 @@ class AppController extends ChangeNotifier {
       });
     } on Exception {
       if (_ownsAccount(epoch, subscription)) _tell(NoticeCode.notSaved, bad: true);
+      return false;
     }
     return _ownsAccount(epoch, subscription);
   }
@@ -555,7 +594,7 @@ class AppController extends ChangeNotifier {
       if (reply == null || !_ownsAccount(epoch, subscription)) return false;
       if (!await _accept(session, reply, epoch) || !_ownsAccount(epoch, subscription)) return false;
       journal.add('Подписка обновлена, профилей: ${reply.profiles?.profiles.length ?? 0}');
-      if (!quiet) _tell(NoticeCode.refreshed);
+      if (!quiet && hasAccess) _tell(NoticeCode.refreshed);
       return true;
     } on RefreshFailure catch (failure) {
       if (!_ownsAccount(epoch, subscription)) return false;
@@ -563,8 +602,8 @@ class AppController extends ChangeNotifier {
       switch (failure.error) {
         case RefreshError.revoked:
           final clearedEpoch = _accountEpoch + 1;
-          await _clearAccount();
-          if (!_gone && _accountEpoch == clearedEpoch && _session == null) _tell(NoticeCode.signedOut, bad: true);
+          final cleared = await _clearAccount();
+          if (cleared && !_gone && _accountEpoch == clearedEpoch && _session == null) _tell(NoticeCode.signedOut, bad: true);
         case RefreshError.network:
           if (!quiet) _tell(NoticeCode.refreshNetwork, bad: true);
         case RefreshError.busy:
@@ -597,15 +636,42 @@ class AppController extends ChangeNotifier {
     final subscription = session.subscriptionUrl;
     if (!_ownsAccount(epoch, subscription)) return false;
     final account = reply.account, profiles = reply.profiles;
-    if (account != null) {
-      final updated = session.withAccount(account);
-      if (!await _keep(epoch, subscription, _sessionKey, updated.encode()) || !_ownsAccount(epoch, subscription)) return false;
-      _session = updated;
+    var updated = account == null ? session : session.withAccount(account);
+    if (updated.cacheId.isEmpty) updated = updated.withCacheId(randomKey());
+    _session = updated;
+    // A valid authoritative refusal is not a transient fetch error. Stop the
+    // active route and delete its native recovery plan even if secure storage fails.
+    if (account != null && !account.usable(_clock())) {
+      if (session.account.usable(_clock())) {
+        updated = updated.withCacheId(randomKey());
+        _session = updated; // Never allow a prior active catalogue to return after a denial.
+      }
+      final wasConnecting = link == LinkState.connecting;
+      _profiles = null;
+      pings.value = const {};
+      ++_probeEpoch;
+      _changed();
+      final stopping = _stopForNoAccess();
+      await _keep(epoch, subscription, _sessionKey, updated.encode());
+      final stopped = await stopping;
+      if (stopped && wasConnecting && _ownsAccount(epoch, subscription)) {
+        final obstacle = _obstacle();
+        if (obstacle != null) {
+          linkProblem = obstacle;
+          _tell(obstacle, bad: true);
+        }
+      }
+      return stopped && _ownsAccount(epoch, subscription);
     }
-    if (profiles != null) {
-      if (!await _keep(epoch, subscription, _profilesKey, packBody(reply.body)) || !_ownsAccount(epoch, subscription)) return false;
+    final saved = await _keep(epoch, subscription, _sessionKey, updated.encode());
+    if (!_ownsAccount(epoch, subscription)) return false;
+    if (profiles != null && updated.account.usable(_clock())) {
+      if (saved) await _keep(epoch, subscription, _profilesKey, packOwnedBody(updated.cacheId, reply.body));
+      if (!_ownsAccount(epoch, subscription)) return false;
       final previousGroup = _profiles?.mainTag, previousChoice = selected?.tag;
+      final beforeRevision = _desiredRevision;
       _profiles = profiles;
+      if (beforeRevision != _desiredRevision) pings.value = const {};
       // A stable tag is not a stable configuration: compare the native plan revision,
       // not a cache that could have been written immediately before an interrupted restart.
       if (link == LinkState.on && !_runningMatches) {
@@ -626,6 +692,34 @@ class AppController extends ChangeNotifier {
     return _ownsAccount(epoch, subscription);
   }
 
+  Future<bool> _stopForNoAccess() => _blockingAccess ??= _blockAccess().whenComplete(() => _blockingAccess = null);
+
+  Future<bool> _blockAccess() async {
+    ++_probeEpoch;
+    _restartAgain = false;
+    ++_run; // Cancel in-flight starts and automatic restarts.
+    _nativeRestoreAllowed = false;
+    final previous = link;
+    if (link == LinkState.on) _phase(RoutePhase.unavailable, selected?.tag);
+    try {
+      if (link != LinkState.off) {
+        await disconnect();
+      } else if (_device?.system == CoreSystem.android) {
+        await engine.stop();
+      }
+      await engine.forget();
+      return true;
+    } on Exception {
+      // Stop could have failed before native state changed. Keep disconnect
+      // available, but never show an acknowledged route for denied access.
+      if (link == LinkState.stopping) link = previous == LinkState.on ? LinkState.on : LinkState.connecting;
+      linkProblem = NoticeCode.coreFailed;
+      _phase(RoutePhase.unavailable, selected?.tag);
+      _tell(NoticeCode.coreFailed, bad: true);
+      return false;
+    }
+  }
+
   // ---------------- соединение ----------------
   Future<void> toggle() async {
     if (!booted || _quitting || link == LinkState.stopping) return;
@@ -637,8 +731,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
-    if (!booted || _quitting || link != LinkState.off || !signedIn) return;
+    if (!booted || _quitting || link != LinkState.off || !signedIn || _blockingAccess != null) return;
     final run = ++_run;
+    _localStartRun = run;
     linkProblem = null;
     link = LinkState.connecting;
     _changed();
@@ -730,6 +825,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> disconnect() {
+    _nativeRestoreAllowed = false;
     if (link == LinkState.off) return Future.value();
     if (_restartPending && _stopping != null) ++_run; // An explicit Stop wins over automatic restart.
     return _stopping ??= _disconnect().whenComplete(() => _stopping = null);
@@ -759,7 +855,7 @@ class AppController extends ChangeNotifier {
       case LinkState.on:
         unawaited(_opened(event));
       case LinkState.connecting:
-        if (link == LinkState.stopping) return;
+        if (!signedIn || link == LinkState.stopping || (link == LinkState.off && !_nativeRestoreAllowed)) return;
         if (link == LinkState.on) reconnecting = true;
         _dropCore();
         since = null;
@@ -773,8 +869,9 @@ class AppController extends ChangeNotifier {
         unawaited(_describe());
       case LinkState.off:
         final failure = event.failure;
-        // Подтверждение остановки прежнего соединения не должно отменить новое.
-        if (failure == null && link == LinkState.connecting) return;
+        // A late normal stop from the previous *local* attempt must not cancel
+        // a new launch. Native cold restore/recovery has no such launch to protect.
+        if (failure == null && link == LinkState.connecting && _localStartRun == _run) return;
         journal.add(failure == null ? 'Соединение завершено' : 'Соединение прервано: ${failure.name}');
         _off();
         if (failure != null) _tellFailure(failure);
@@ -782,8 +879,32 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _opened(EngineEvent event) async {
-    if (_gone || !signedIn || link == LinkState.stopping || (link == LinkState.off && _control == null)) return;
+    if (_gone || !signedIn || link == LinkState.stopping) return;
+    if (link == LinkState.off && _control == null) {
+      if (_device?.system != CoreSystem.android || !_nativeRestoreAllowed) return;
+      // Android may have finished a native restore before Flutter subscribed.
+      // Verify a fresh native snapshot before accepting an otherwise stale ON.
+      final ticket = ++_attachmentEpoch, epoch = _accountEpoch, run = _run;
+      RunningTunnel? snapshot;
+      try {
+        snapshot = await engine.attach().timeout(const Duration(seconds: 5));
+      } on Exception {
+        return;
+      }
+      if (_gone || !signedIn || ticket != _attachmentEpoch || epoch != _accountEpoch || run != _run ||
+          link != LinkState.off || snapshot == null || snapshot.event.state != LinkState.on ||
+          (event.since != null && snapshot.event.since != event.since)) {
+        return;
+      }
+      _control = snapshot.control;
+      event = snapshot.event;
+    }
+    if (!hasAccess) {
+      await _stopForNoAccess();
+      return;
+    }
     final reacquire = _control == null || (reconnecting && _device?.system == CoreSystem.android);
+    _localStartRun = null;
     _patience?.cancel();
     _dropCore();
     link = LinkState.on;
@@ -818,12 +939,14 @@ class AppController extends ChangeNotifier {
       _phase(RoutePhase.checking, selected?.tag);
       RunningTunnel? snapshot;
       try {
-        snapshot = await engine.attach();
+        snapshot = await engine.attach().timeout(const Duration(seconds: 5));
       } on Exception {
         // The service may still be publishing its handle; the stop/retry controls stay available.
       }
       if (_gone || !signedIn || ticket != _attachmentEpoch || link != LinkState.on) return;
-      if (snapshot != null && (snapshot.event.state != LinkState.on || snapshot.event.networkRevision < _networkRevision)) {
+      if ((snapshot == null && _device?.system == CoreSystem.android) ||
+          (snapshot != null && (snapshot.event.state != LinkState.on || snapshot.event.networkRevision < _networkRevision))) {
+        if (_device?.system == CoreSystem.android) _control = null;
         _phase(RoutePhase.unavailable, selected?.tag);
         return;
       }
@@ -864,6 +987,10 @@ class AppController extends ChangeNotifier {
   /// Recheck the active session locally. A negative readiness result is not a negative route probe.
   Future<void> recheckRoute({bool explicit = true}) async {
     if (!signedIn || _gone || _quitting || link != LinkState.on) return;
+    if (!hasAccess) {
+      await _stopForNoAccess();
+      return;
+    }
     if (explicit && _legacyWithoutCatalogue && _runningRevision == null && _profiles != null && _control != null) {
       await _restartForConfiguration();
       return;
@@ -874,6 +1001,10 @@ class AppController extends ChangeNotifier {
 
   Future<void> _repeatEvidence() async {
     if (_gone || _quitting || !signedIn || link != LinkState.on) return;
+    if (!hasAccess) {
+      await _stopForNoAccess();
+      return;
+    }
     final core = _core, tag = selected?.tag;
     if (core != null && tag != null && tag == _appliedTag && _runningMatches) {
       final epoch = ++_probeEpoch;
@@ -900,7 +1031,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _restartForConfiguration() async {
     final subscription = _session?.subscriptionUrl, accountEpoch = _accountEpoch;
-    if (subscription == null || !_ownsAccount(accountEpoch, subscription) || link != LinkState.on) return;
+    if (subscription == null || !_ownsAccount(accountEpoch, subscription) || link != LinkState.on || !hasAccess) return;
     ++_probeEpoch;
     if (!booted) {
       _phase(RoutePhase.unavailable, selected?.tag);
@@ -943,7 +1074,7 @@ class AppController extends ChangeNotifier {
   }
 
   bool _current(int epoch, CoreControl core, String? tag) =>
-      !_gone && !_quitting && signedIn && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
+      !_gone && !_quitting && signedIn && hasAccess && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
 
   Future<bool> _ready(CoreControl core) async {
     try {
@@ -956,7 +1087,7 @@ class AppController extends ChangeNotifier {
   /// Serialize selector writes, not route probes. Even if an old native write takes longer,
   /// the latest selected route is applied last. Discard its predecessor's late probe entirely.
   Future<void> _synchronize(CoreControl core, {bool restartOnMissing = false}) async {
-    if (_gone || _quitting || !signedIn || link != LinkState.on) return;
+    if (_gone || _quitting || !signedIn || link != LinkState.on || !hasAccess) return;
     if (!_runningMatches) {
       if (_profiles == null || (_runningRevision == null && _legacyWithoutCatalogue)) {
         _phase(RoutePhase.unavailable, selected?.tag);
@@ -993,7 +1124,7 @@ class AppController extends ChangeNotifier {
             } on Exception {
               // The live route can still be measured, but recovery was not saved.
             }
-            if (!saved && _current(epoch, core, tag)) _tell(NoticeCode.notSaved, bad: true);
+            if (!saved && _current(epoch, core, tag)) _tell(NoticeCode.routeNotSaved, bad: true);
           }
         }
         return applied;
@@ -1065,6 +1196,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _off() {
+    _localStartRun = null;
     _patience?.cancel();
     _dropCore();
     _control = null;
@@ -1194,9 +1326,9 @@ class AppController extends ChangeNotifier {
   Future<void> configure(AppSettings settings) async {
     final restart = settings.lanDirect != _settings.lanDirect || settings.mode != _settings.mode;
     final spoken = settings.language != _settings.language || settings.appearance != _settings.appearance;
-    _settings = settings;
+    _settings = settings.copyWith(logoutPending: _settings.logoutPending);
     _changed();
-    await _store?.save(settings);
+    await _store?.save(_settings);
     if (restart && link != LinkState.off) _tell(NoticeCode.afterReconnect);
     if (spoken) unawaited(_describe());
   }

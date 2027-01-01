@@ -57,12 +57,13 @@ class StartRequest {
   final int? proxyPort;
 }
 
-/// Соединение, которое служба держит с прошлого открытия экрана.
+/// Состояние нативной службы при открытии экрана; во время восстановления
+/// порт управления может ещё не существовать.
 class RunningTunnel {
   const RunningTunnel({required this.event, required this.control});
 
   final EngineEvent event;
-  final ControlPort control;
+  final ControlPort? control;
 }
 
 /// Действия, которые приходят не с экрана приложения: значок в трее и уведомление.

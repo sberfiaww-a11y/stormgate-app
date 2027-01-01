@@ -16,6 +16,7 @@ namespace {
 struct Start {
   std::wstring link;
   bool minimized = false;
+  bool prepare_removal = false;
 };
 
 Start ReadStart() {
@@ -26,6 +27,7 @@ Start ReadStart() {
   for (int i = 1; i < count; ++i) {
     const std::wstring item(items[i]);
     if (item == L"--minimized") start.minimized = true;
+    if (item == L"--prepare-uninstall") start.prepare_removal = true;
     if (item.rfind(L"stormgate:", 0) == 0 && item.size() < 256) start.link = item;
   }
   ::LocalFree(items);
@@ -59,11 +61,23 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
   // Имя знает и установщик: пока программа открыта, её файлы он не заменяет.
   const HANDLE single = ::CreateMutexW(nullptr, FALSE, L"Local\\StormGate.App");
   if (single != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (!start.minimized) HandOver(start);
+    if (start.prepare_removal) {
+      ::MessageBoxW(nullptr, L"Quit StormGate from the tray first.\n\nСначала выйдите из StormGate через трей.",
+          L"StormGate", MB_ICONERROR);
+    } else if (!start.minimized) {
+      HandOver(start);
+    }
     ::CloseHandle(single);
-    return EXIT_SUCCESS;
+    return start.prepare_removal ? EXIT_FAILURE : EXIT_SUCCESS;
   }
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  if (start.prepare_removal) {
+    // Fail closed if single-instance protection could not be acquired.
+    const bool removed = single != nullptr && PrepareUserRemoval();
+    ::CoUninitialize();
+    if (single != nullptr) ::CloseHandle(single);
+    return removed ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
   RepairProxy();
   RegisterApp();
 

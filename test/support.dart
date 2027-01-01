@@ -48,12 +48,17 @@ class FakeServer {
 class MemoryVault implements Vault {
   final Map<String, String> values = {};
   Completer<void>? holdRead;
+  Completer<String?>? holdNextRead;
   final Map<String, Completer<void>> holdWrites = {};
   final List<String> writes = [];
   int clears = 0;
+  bool failClear = false;
 
   @override
   Future<String?> read(String key) async {
+    final pending = holdNextRead;
+    holdNextRead = null;
+    if (pending != null) return pending.future;
     await holdRead?.future;
     return values[key];
   }
@@ -68,6 +73,7 @@ class MemoryVault implements Vault {
   @override
   Future<void> clear() async {
     clears++;
+    if (failClear) throw const NetworkFailure();
     values.clear();
   }
 }
@@ -79,7 +85,7 @@ class MemorySettings implements SettingsStore {
   Future<AppSettings> load() async => value;
 
   @override
-  Future<void> save(AppSettings settings) async => value = settings;
+  Future<void> save(AppSettings settings, {bool durable = false}) async => value = settings;
 }
 
 class FakeCore implements CoreControl {

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 
-def proxy_state() -> tuple[int, str]:
+def proxy_state() -> tuple[int, str, str, str]:
     import winreg
 
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
@@ -23,7 +23,8 @@ def proxy_state() -> tuple[int, str]:
                 return winreg.QueryValueEx(key, name)[0]
             except FileNotFoundError:
                 return default
-        return value("ProxyEnable", 0), value("ProxyServer", "")
+        return (value("ProxyEnable", 0), value("ProxyServer", ""),
+                value("ProxyOverride", ""), value("AutoConfigURL", ""))
 
 
 def free_port() -> int:
@@ -75,9 +76,9 @@ class Session:
     def started(self) -> None:
         self.wait_for("STARTED")
         expect(listens(self.control) and listens(self.proxy), "ядро слушает управление и прокси")
-        expect(proxy_state() == (1, f"127.0.0.1:{self.proxy}"), "системный прокси указывает на ядро")
+        expect(proxy_state()[:2] == (1, f"127.0.0.1:{self.proxy}"), "системный прокси указывает на ядро")
 
-    def finished(self, before: tuple[int, str]) -> None:
+    def finished(self, before: tuple[int, str, str, str]) -> None:
         self.process.wait(15)
         for _ in range(50):
             if not listens(self.control) and not listens(self.proxy):
@@ -85,7 +86,7 @@ class Session:
             time.sleep(0.1)
         expect(not listens(self.control) and not listens(self.proxy), "ядро остановлено")
         now = proxy_state()
-        expect(now[0] == before[0] and now[1] != f"127.0.0.1:{self.proxy}", "прежний прокси вернулся")
+        expect(now == before, "прежний сервер, флаги, исключения и PAC вернулись")
 
     def drop(self) -> None:
         """Обрыв, как при падении приложения. Файл поверх сокета держал бы соединение открытым."""
@@ -140,7 +141,10 @@ def main(helper: list[str], sample: Path) -> None:
     print("Остановка по просьбе приложения")
     session = Session(helper, config)
     session.started()
-    session.link.sendall(b"STOP\n")
+    # The helper must recognize a STOP split across independent TCP reads.
+    session.link.sendall(b"ST")
+    time.sleep(0.1)
+    session.link.sendall(b"OP\n")
     session.wait_for("STOPPED")
     session.finished(before)
     expect(session.process.returncode == 0, "помощник завершился без ошибки")

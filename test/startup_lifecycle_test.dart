@@ -54,6 +54,26 @@ void main() {
     expect(c.refreshing, isFalse);
   });
 
+  testWidgets('a timed-out vault read does not strand retries or accept its late response', (t) async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    final old = b.vault.holdNextRead = Completer<String?>();
+    final first = c.boot();
+    await t.pump();
+    expect(c.bootStage, BootStage.account);
+    await t.pump(const Duration(seconds: 16));
+    await first;
+    expect(c.bootStage, BootStage.failed);
+    final retry = c.boot();
+    await t.pump();
+    await retry;
+    expect(c.booted, isTrue);
+    expect(c.signedIn, isTrue);
+    old.complete(null);
+    await t.pump();
+    expect(c.signedIn, isTrue);
+  });
+
   test('a retry after a late native failure reuses the bridge and installs only one command listener', () async {
     final b = Bench(system: CoreSystem.windows), c = b.controller;
     addTearDown(c.dispose);

@@ -10,27 +10,20 @@ abstract interface class Vault {
 class SecureVault implements Vault {
   final FlutterSecureStorage _storage = FlutterSecureStorage();
 
-  /// Ключ шифрования пропадает, если перенести данные на другое устройство. Тогда нужен новый вход, а не сбой.
-  /// Вид исключения зависит от системы, поэтому перехватываются все.
+  // Reads must never mutate storage: a late, timed-out read cannot clear a new account.
   @override
-  Future<String?> read(String key) async {
-    try {
-      return await _storage.read(key: key);
-    } on Exception {
-      await clear();
-      return null;
-    }
-  }
+  Future<String?> read(String key) => _storage.read(key: key);
 
   @override
   Future<void> write(String key, String value) => _storage.write(key: key, value: value);
 
   @override
   Future<void> clear() async {
-    try {
-      await _storage.deleteAll();
-    } on Exception {
-      // Читать нечем и удалять нечего: записи без ключа бесполезны.
+    await _storage.deleteAll();
+    // Some platform backends can acknowledge a partial deletion. Check only
+    // our own known keys; never return their values or put them in diagnostics.
+    if (await _storage.read(key: 'session') != null || await _storage.read(key: 'profiles') != null) {
+      throw Exception('Account vault cleanup incomplete');
     }
   }
 }

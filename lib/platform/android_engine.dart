@@ -87,9 +87,15 @@ class AndroidEngine implements VpnEngine {
   @override
   Future<RunningTunnel?> attach() async {
     final map = await _channel.invokeMapMethod<Object?, Object?>('attach');
-    final port = map?['port'], secret = map?['secret'];
-    if (map == null || port is! int || secret is! String) return null;
-    return RunningTunnel(event: _event(map), control: ControlPort(port, secret));
+    if (map == null) return null;
+    final event = _event(map);
+    if (event.state == LinkState.off) return null;
+    final port = map['port'], secret = map['secret'];
+    final control = port is int && port > 0 && port <= 65535 && secret is String && secret.isNotEmpty
+        ? ControlPort(port, secret) : null;
+    // Sticky restoration publishes CONNECTING before it reads the encrypted
+    // plan. Preserve that phase; there is no valid endpoint until ON.
+    return RunningTunnel(event: event, control: control);
   }
 
   @override

@@ -26,20 +26,27 @@ class MainActivity : FlutterActivity() {
     private val background = Executors.newFixedThreadPool(8)
     private var permission: MethodChannel.Result? = null
     private var events: EventChannel.EventSink? = null
+    // An intent may arrive while Flutter is still restoring the account.
+    // EventChannel readiness alone does not mean the Dart link consumer is ready.
+    private var pendingLink: String? = null
+    private var linksReady = false
     private val relay: (Map<String, Any?>) -> Unit = { events?.success(it) }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pendingLink = takeLink() ?: pendingLink
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "stormgate/engine").setMethodCallHandler(::handle)
         EventChannel(messenger, "stormgate/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
                 events = sink
                 Tunnel.listener = relay
+                flushLink()
             }
 
             override fun onCancel(arguments: Any?) {
                 events = null
+                linksReady = false
                 leave()
             }
         })
@@ -60,7 +67,26 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        takeLink()?.let { events?.success(mapOf("type" to "link", "url" to it)) }
+        takeLink()?.let { pendingLink = it }
+        flushLink()
+    }
+
+    private fun flushLink() {
+        val sink = events ?: return
+        if (!linksReady) return
+        val link = pendingLink ?: return
+        pendingLink = null
+        sink.success(mapOf("type" to "link", "url" to link))
+    }
+
+    // The controller subscribes to engine.links before it calls this method.
+    // Only the latest pending code is useful; the earlier code was superseded.
+    private fun initialLink(): String? {
+        pendingLink = takeLink() ?: pendingLink
+        val link = pendingLink
+        pendingLink = null
+        linksReady = true
+        return link
     }
 
     /**
@@ -70,7 +96,11 @@ class MainActivity : FlutterActivity() {
     private fun takeLink(): String? {
         val link = intent?.takeIf {
             it.action == Intent.ACTION_VIEW && (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
-        }?.dataString
+        }?.data?.takeIf { uri ->
+            uri.scheme.equals("stormgate", ignoreCase = true) &&
+                uri.host.equals("auth", ignoreCase = true) &&
+                runCatching { uri.getQueryParameter("code")?.trim()?.uppercase()?.matches(Regex("[ACDEFGHJKMNPQRTUVWXY23456789]{6}")) == true }.getOrDefault(false)
+        }?.toString()
         intent?.data = null
         return link
     }
@@ -78,7 +108,7 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "device" -> result.success(device())
-            "link" -> result.success(takeLink())
+            "link" -> result.success(initialLink())
             "attach" -> result.success(if (Tunnel.phase == Phase.off) null else Tunnel.snapshot())
             "prepare" -> prepare(result)
             "start" -> {
@@ -98,7 +128,14 @@ class MainActivity : FlutterActivity() {
                     result.error("coreFailed", error.javaClass.simpleName, null)
                 }
             }
-            "stop" -> TunnelService.stop(this) { result.success(null) }
+            "stop" -> try {
+                TunnelService.stop(this) { saved ->
+                    if (saved) result.success(null)
+                    else result.error("coreFailed", "Recovery opt-out was not saved", null)
+                }
+            } catch (error: Exception) {
+                result.error("coreFailed", "Unable to stop recovery", null)
+            }
             "rememberSelection" -> result.success(TunnelService.rememberSelection(this,
                 call.argument<Int>("port"), call.argument<String>("secret"), call.argument<Long>("sessionStart"),
                 call.argument<String>("group"), call.argument<String>("tag"), call.argument<String>("title")))
@@ -140,9 +177,11 @@ class MainActivity : FlutterActivity() {
                 open(Intent.createChooser(text, null))
                 result.success(null)
             }
-            "forget" -> {
+            "forget" -> try {
                 TunnelService.forget(this)
                 result.success(null)
+            } catch (error: Exception) {
+                result.error("coreFailed", "Unable to remove recovery plan", null)
             }
             else -> result.notImplemented()
         }

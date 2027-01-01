@@ -71,8 +71,8 @@ class ProfileScreen extends StatelessWidget {
       danger: true,
     );
     if (!agreed) return;
-    await controller.signOut();
-    navigator.popUntil((route) => route.isFirst);
+    final cleared = await controller.signOut();
+    if (cleared && navigator.mounted) navigator.popUntil((route) => route.isFirst);
   }
 }
 
@@ -179,6 +179,10 @@ class AccountCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 20),
+          if (account.state == AccessState.paused && (controller.session?.helpUrl ?? '').isNotEmpty) ...[
+            IceButton(text: strings.support, look: ButtonLook.pearl, onTap: () => unawaited(controller.open(controller.session!.helpUrl))),
+            const SizedBox(height: 10),
+          ],
           if (controller.session?.renewUrl case final String renew when renew.isNotEmpty) ...[
             IceButton(text: strings.renew, look: ButtonLook.pearl, onTap: () => unawaited(controller.open(renew))),
             const SizedBox(height: 10),

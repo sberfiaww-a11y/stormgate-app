@@ -261,6 +261,12 @@ jobs:
               data/flutter_assets/LICENSE msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
             test -s "build/windows/x64/runner/Release/$file" || { echo "::error::Нет файла $file"; exit 1; }
           done
+      - name: Проверка готовности адаптера и кадров STOP без изменения сети
+        shell: pwsh
+        run: |
+          $test = 'build/windows/x64/core_host/Release/StormGateNativeProtocolTest.exe'
+          & $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Помощник на настоящем ядре
         shell: bash
         run: |

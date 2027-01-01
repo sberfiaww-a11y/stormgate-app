@@ -272,6 +272,33 @@ esac
                     self.assertEqual({item.name for item in (folder / "dist").iterdir()},
                                      {release.ANDROID, release.ANDROID_ARM64})
 
+    def test_administrative_uninstall_has_no_per_user_cleanup(self):
+        installer = (release.ROOT / "windows/installer/stormgate.iss").read_text("utf-8-sig")
+        self.assertIn("PrivilegesRequired=admin", installer)
+        self.assertIn('Parameters: "--prepare-uninstall"', installer)
+        self.assertIn("RemovalNotice", installer)
+        self.assertIn("if not UninstallSilent", installer)
+        # Inno cannot impersonate the original user at uninstall time. All
+        # personal cleanup is an explicit action in the normal-user runner.
+        code = installer.split("[Code]", 1)[1]
+        self.assertNotRegex(code, r"\b(RegDelete\w*|DelTree|RemoveDir|Exec)\s*\(")
+        self.assertNotIn("Root: HKCU", installer)
+        self.assertNotIn("{userappdata}", installer)
+        self.assertNotIn("{localappdata}", installer)
+        runner = (release.ROOT / "windows/runner/system.cpp").read_text("utf-8")
+        self.assertIn("ElevatedOrUnknown() || !CoreAbsent()", runner)
+        self.assertIn('L"--restore-proxy", true) != "ok"', runner)
+        self.assertIn("FILE_ATTRIBUTE_REPARSE_POINT", runner)
+
+    def test_native_protocol_fixture_is_in_windows_ci(self):
+        workflow = (release.ROOT / ".github/workflows/build.yml").read_text("utf-8")
+        windows = workflow_job(workflow, "windows")
+        self.assertIn("StormGateNativeProtocolTest.exe", windows)
+        self.assertIn("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", windows)
+        fixture = (release.ROOT / "windows/core_host/protocol_test.cpp").read_text("utf8")
+        self.assertIn("NativeReady(true, true, false, true)", fixture)
+        self.assertIn("EnableProxyTransaction(failedRestore", fixture)
+
     def test_manifest_matches_what_the_app_expects(self):
         with self.assertRaises(release.Problem):
             release.manifest(self.folder, "https://example.com/files", "1.2.3", {})

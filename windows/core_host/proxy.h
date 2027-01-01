@@ -9,4 +9,5 @@
 bool EnableProxy(const std::wstring& server, const std::wstring& bypass);
 
 // Возвращает прежние настройки, если действует именно наш прокси. Повторный вызов ничего не меняет.
-void RestoreProxy();
+// false means the old backup still needs repair; do not enable a new proxy over it.
+bool RestoreProxy();

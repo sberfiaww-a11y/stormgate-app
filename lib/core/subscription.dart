@@ -91,7 +91,13 @@ class SubscriptionApi {
     }
     switch (reply.status) {
       case 200:
-        return parseSubscription(reply.body, account: Account.fromHeader(reply.headers['x-stormgate-account']));
+        final account = Account.fromHeader(reply.headers['x-stormgate-account']);
+        // An authoritative denial remains a denial even if the notice body is
+        // malformed. An absent/unreadable account header is not such evidence.
+        if (account != null && account.state != AccessState.active) {
+          return SubscriptionReply(account: account, body: reply.body);
+        }
+        return parseSubscription(reply.body, account: account);
       case 404:
         throw const RefreshFailure(RefreshError.revoked);
       default:
@@ -103,6 +109,16 @@ class SubscriptionApi {
 /// Профили содержат ключи, поэтому хранятся рядом со ссылкой, в защищённом хранилище. Оно шифрует и переписывает
 /// запись целиком, сжатие уменьшает её в несколько раз.
 String packBody(String body) => base64.encode(gzip.encode(utf8.encode(body)));
+
+/// A legacy raw packed body has no proven owner. Discard it instead of potentially using another account's route.
+String packOwnedBody(String owner, String body) => packBody('$owner\n$body');
+
+String? unpackOwnedBody(String owner, String? packed) {
+  if (owner.isEmpty) return null;
+  final raw = unpackBody(packed);
+  final prefix = '$owner\n';
+  return raw != null && raw.startsWith(prefix) ? raw.substring(prefix.length) : null;
+}
 
 String? unpackBody(String? packed) {
   if (packed == null || packed.isEmpty) return null;

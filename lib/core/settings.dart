@@ -11,6 +11,7 @@ class AppSettings {
     this.language = '',
     this.appearance = AppearanceMode.system,
     this.autoConnect = false,
+    this.logoutPending = false,
     this.lanDirect = true,
     this.mode = TunnelMode.tun,
     this.selected = '',
@@ -24,6 +25,8 @@ class AppSettings {
   final String language;
   final AppearanceMode appearance;
   final bool autoConnect;
+  /// Durable, non-secret marker: never restore account while native/vault cleanup is incomplete.
+  final bool logoutPending;
   final bool lanDirect;
   final TunnelMode mode;
   final String selected;
@@ -37,6 +40,7 @@ class AppSettings {
     String? language,
     AppearanceMode? appearance,
     bool? autoConnect,
+    bool? logoutPending,
     bool? lanDirect,
     TunnelMode? mode,
     String? selected,
@@ -48,6 +52,7 @@ class AppSettings {
     language: language ?? this.language,
     appearance: appearance ?? this.appearance,
     autoConnect: autoConnect ?? this.autoConnect,
+    logoutPending: logoutPending ?? this.logoutPending,
     lanDirect: lanDirect ?? this.lanDirect,
     mode: mode ?? this.mode,
     selected: selected ?? this.selected,
@@ -72,6 +77,7 @@ class AppSettings {
       language: language == 'ru' || language == 'en' ? '$language' : '',
       appearance: AppearanceMode.values.firstWhere((mode) => mode.name == appearance, orElse: () => AppearanceMode.system),
       autoConnect: json['auto_connect'] == true,
+      logoutPending: json['logout_pending'] == true,
       lanDirect: json['lan_direct'] != false,
       mode: json['mode'] == TunnelMode.proxy.name ? TunnelMode.proxy : TunnelMode.tun,
       selected: selected is String ? selected : '',
@@ -90,6 +96,7 @@ class AppSettings {
     'language': language,
     'appearance': appearance.name,
     'auto_connect': autoConnect,
+    'logout_pending': logoutPending,
     'lan_direct': lanDirect,
     'mode': mode.name,
     'selected': selected,
@@ -102,7 +109,7 @@ class AppSettings {
 
 abstract interface class SettingsStore {
   Future<AppSettings> load();
-  Future<void> save(AppSettings settings);
+  Future<void> save(AppSettings settings, {bool durable = false});
 }
 
 /// Запись через временный файл: обрыв питания не оставит половину настроек.
@@ -116,21 +123,30 @@ class FileSettingsStore implements SettingsStore {
   Future<AppSettings> load() async {
     try {
       return AppSettings.decode(await _file.readAsString());
-    } on FileSystemException {
-      return const AppSettings();
+    } on FileSystemException catch (error) {
+      // Missing settings is a first launch; unreadable existing settings may
+      // contain a pending logout marker, so a read error must not restore credentials.
+      final code = error.osError?.errorCode;
+      if (code == 2 || (Platform.isWindows && code == 3)) return const AppSettings();
+      rethrow;
     }
   }
 
   @override
-  Future<void> save(AppSettings settings) => _last = _last.then((_) => _write(settings.encode()));
+  Future<void> save(AppSettings settings, {bool durable = false}) {
+    final result = _last.then((_) => _write(settings.encode(), durable: durable));
+    _last = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
 
-  Future<void> _write(String text) async {
+  Future<void> _write(String text, {required bool durable}) async {
     try {
       await _file.parent.create(recursive: true);
       final draft = File('${_file.path}.new');
       await draft.writeAsString(text, flush: true);
       await draft.rename(_file.path);
     } on FileSystemException {
+      if (durable) rethrow;
       // Настройка подействует до закрытия приложения. Ради неё работу не прерываем.
     }
   }

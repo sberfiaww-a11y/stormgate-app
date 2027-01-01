@@ -177,6 +177,12 @@ void main() {
     final packed = packBody(body);
     expect(packed.length, lessThan(2560));
     expect(unpackBody(packed), body);
+    final owner = 'abcd0123456789ef' * 3;
+    final owned = packOwnedBody(owner, body);
+    expect(owned.length, lessThan(2560));
+    expect(unpackOwnedBody(owner, owned), body);
+    expect(unpackOwnedBody('b' * 48, owned), isNull);
+    expect(unpackOwnedBody(owner, packed), isNull, reason: 'legacy unbound cache cannot identify its owner');
     expect(unpackBody(null), isNull);
     expect(unpackBody('не base64'), isNull);
     expect(unpackBody(base64.encode([1, 2, 3])), isNull);

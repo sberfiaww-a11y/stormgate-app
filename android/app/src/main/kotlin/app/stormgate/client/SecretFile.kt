@@ -43,7 +43,15 @@ class SecretFile(context: Context, name: String) {
         null
     }
 
-    fun delete() = file.delete()
+    fun delete() {
+        file.delete()
+        // AtomicFile.delete() does not report failed filesystem deletions.
+        // A stale committed or legacy backup must not survive account removal.
+        val base = file.baseFile
+        if (listOf(base, File(base.path + ".new"), File(base.path + ".bak")).any { it.exists() }) {
+            throw IOException("Recovery plan could not be removed")
+        }
+    }
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance(STORE).apply { load(null) }

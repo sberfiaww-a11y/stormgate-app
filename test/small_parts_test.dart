@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stormgate/core/auth_api.dart';
 import 'package:stormgate/core/core_config.dart';
@@ -293,6 +295,26 @@ void main() {
     for (final broken in [null, '', '[]', '{"language":5,"mode":"other","selected":7}']) {
       final value = AppSettings.decode(broken);
       expect((value.language, value.autoConnect, value.lanDirect, value.mode, value.selected), ('', false, true, TunnelMode.tun, ''));
+    }
+  });
+
+  test('durable logout marker persists and an I/O failure is not reported as success', () async {
+    final dir = await Directory.systemTemp.createTemp('stormgate-marker-fixture-');
+    final path = '${dir.path}${Platform.pathSeparator}settings.json';
+    try {
+      final store = FileSettingsStore(dir.path);
+      expect((await store.load()).logoutPending, isFalse);
+      await store.save(const AppSettings(logoutPending: true), durable: true);
+      expect((await FileSettingsStore(dir.path).load()).logoutPending, isTrue);
+      await expectLater(FileSettingsStore(path).save(const AppSettings(), durable: true), throwsA(isA<FileSystemException>()));
+      await store.save(const AppSettings(), durable: true);
+      expect((await FileSettingsStore(dir.path).load()).logoutPending, isFalse);
+    } finally {
+      for (final name in [path, '$path.new']) {
+        final file = File(name);
+        if (await file.exists()) await file.delete();
+      }
+      await dir.delete();
     }
   });
 

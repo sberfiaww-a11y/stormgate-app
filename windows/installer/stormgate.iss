@@ -46,6 +46,10 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 ru.StillOpen=StormGate ещё работает. Закройте его через значок рядом с часами и повторите.
 en.StillOpen=StormGate is still running. Quit it from the icon next to the clock and try again.
+ru.PrepareRemoval=StormGate — удалить личные данные
+en.PrepareRemoval=StormGate — remove personal data
+ru.RemovalNotice=Удаление программы не затрагивает личные данные пользователей Windows. Для удаления входа, настроек и автозапуска, а также восстановления прокси сначала отмените удаление и запустите ярлык «StormGate — удалить личные данные» из меню Пуск под своей обычной учётной записью (не от администратора). Продолжить удаление файлов программы?
+en.RemovalNotice=Uninstall removes program files, not Windows users' personal data. To remove your login, preferences, startup entry and recover your proxy, cancel first and use the Start menu shortcut "StormGate — remove personal data" from your normal Windows account, not as administrator. Continue removing program files?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -62,6 +66,7 @@ Source: "..\..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: igno
 
 [Icons]
 Name: "{autoprograms}\StormGate"; Filename: "{app}\StormGate.exe"
+Name: "{autoprograms}\{cm:PrepareRemoval}"; Filename: "{app}\StormGate.exe"; Parameters: "--prepare-uninstall"
 Name: "{autodesktop}\StormGate"; Filename: "{app}\StormGate.exe"; Tasks: desktopicon
 
 [Registry]
@@ -108,26 +113,13 @@ function InitializeUninstall: Boolean;
 begin
   Result := CloseApp;
   if not Result then
+  begin
     MsgBox(CustomMessage('StillOpen'), mbError, MB_OK);
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  ExitCode: Integer;
-  Section: String;
-begin
-  if CurUninstallStep <> usUninstall then
     Exit;
-  { Пока файлы на месте: прокси, оставшийся после сбоя, возвращает сам помощник. }
-  Exec(ExpandConstant('{app}\StormGateCore.exe'), '--restore-proxy', '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
-  Section := 'Software\Microsoft\Windows\CurrentVersion\';
-  RegDeleteValue(HKCU, Section + 'Run', 'StormGate');
-  RegDeleteValue(HKCU, Section + 'RunOnce', 'StormGateProxy');
-  RegDeleteValue(HKCU, Section + 'Explorer\StartupApproved\Run', 'StormGate');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\stormgate');
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\StormGate');
-  { Настройки и вход: после удаления программы на компьютере не остаётся ссылки подписки. }
-  DelTree(ExpandConstant('{localappdata}\StormGateApp'), True, True, True);
-  DelTree(ExpandConstant('{userappdata}\StormGate\StormGate'), True, True, True);
-  RemoveDir(ExpandConstant('{userappdata}\StormGate'));
+  end;
+  { Administrative uninstall cannot identify the original Windows user reliably.
+    Inno Setup ExecAsOriginalUser is not supported at uninstall time.
+    Never delete HKCU or user profile files from this elevated process. }
+  if not UninstallSilent then
+    Result := MsgBox(CustomMessage('RemovalNotice'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;

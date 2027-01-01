@@ -58,7 +58,7 @@ class _CodeInputState extends State<CodeInput> with SingleTickerProviderStateMix
     final text = widget.controller.text;
     _redraw();
     if (text.length < loginCodeLength) _reported = '';
-    if (text.length == loginCodeLength && text != _reported) {
+    if (widget.enabled && isLoginCode(text) && text != _reported) {
       _reported = text;
       widget.onFilled(text);
     }
@@ -84,6 +84,21 @@ class _CodeInputState extends State<CodeInput> with SingleTickerProviderStateMix
     _field.currentState?.requestKeyboard(); // клавиатуру могли закрыть, не снимая фокуса
   }
 
+  void _setText(String text) {
+    if (!widget.enabled) return;
+    final value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    widget.controller.value = const CodeFormatter().formatEditUpdate(widget.controller.value, value);
+  }
+
+  void _setSelection(TextSelection selection) {
+    if (!widget.enabled || !selection.isValid) return;
+    final length = widget.controller.text.length;
+    widget.controller.selection = TextSelection(
+      baseOffset: selection.baseOffset.clamp(0, length).toInt(),
+      extentOffset: selection.extentOffset.clamp(0, length).toInt(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = widget.controller.text;
@@ -93,7 +108,15 @@ class _CodeInputState extends State<CodeInput> with SingleTickerProviderStateMix
       label: widget.label,
       value: text,
       excludeSemantics: true,
-      onTap: _focus,
+      enabled: widget.enabled,
+      readOnly: !widget.enabled,
+      focused: widget.focusNode.hasFocus,
+      focusable: widget.enabled,
+      onTap: widget.enabled ? _focus : null,
+      onFocus: widget.enabled ? _focus : null,
+      onPaste: widget.enabled ? () => _field.currentState?.pasteText(SelectionChangedCause.toolbar) : null,
+      onSetText: widget.enabled ? _setText : null,
+      onSetSelection: widget.enabled ? _setSelection : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _focus,
@@ -153,6 +176,7 @@ class CodeFormatter extends TextInputFormatter {
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     final pasted = newValue.text.length - oldValue.text.length > 1;
     final text = (pasted ? loginCodeFrom(newValue.text) : null) ?? cleanLoginInput(newValue.text);
+    if (text == newValue.text && newValue.selection.isValid) return newValue;
     return TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
   }
 }

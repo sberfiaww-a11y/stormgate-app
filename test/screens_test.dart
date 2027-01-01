@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stormgate/app.dart';
@@ -39,10 +40,15 @@ Future<void> leave(WidgetTester tester, Bench bench) async {
 void main() {
   /// Буфер обмена теста. `null`: пусто.
   String? clipboard;
+  int clipboardReads = 0;
 
   setUp(() {
     clipboard = null;
+    clipboardReads = 0;
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      // EditableText may check availability (hasStrings) for its editing controls;
+      // the privacy invariant is never fetching the clipboard's contents without a user action.
+      if (call.method == 'Clipboard.getData') clipboardReads++;
       return switch (call.method) {
         'Clipboard.getData' => clipboard == null ? null : {'text': clipboard},
         'Clipboard.hasStrings' => {'value': clipboard != null},
@@ -90,8 +96,11 @@ void main() {
       await leave(tester, bench);
     });
 
-    testWidgets('код из буфера подставляется при возвращении из Telegram, чужой текст нет', (tester) async {
+    testWidgets('буфер обмена не читается при старте и возвращении; явная вставка требует подтверждения', (tester) async {
+      clipboard = 'A7K9M2';
       final bench = await open(tester);
+      expect(clipboardReads, 0);
+      expect(bench.server.asked, isEmpty);
       Future<void> comeBack(String? text) async {
         clipboard = text;
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -105,8 +114,44 @@ void main() {
         expect(bench.server.asked, isEmpty, reason: '$other');
       }
       await comeBack('A7K9M2');
+      expect(clipboardReads, 0);
+      expect(bench.server.asked, isEmpty);
+      await tester.ensureVisible(button(ru.loginPaste));
+      await tester.tap(button(ru.loginPaste));
+      await tester.runAsync(Bench.calm);
+      await tester.pump();
+      expect(clipboardReads, 1);
+      expect(bench.server.asked, isEmpty);
+      expect(tester.widget<EditableText>(find.byType(EditableText)).controller.text, 'A7K9M2');
+      await tester.ensureVisible(button(ru.loginSubmit));
+      await tester.tap(button(ru.loginSubmit));
+      await tester.runAsync(Bench.calm);
       expect(bench.controller.signedIn, isTrue);
       await leave(tester, bench);
+    });
+
+    testWidgets('accessibility text field accepts set text and selection without reading clipboard', (tester) async {
+      final bench = await open(tester);
+      final handle = tester.ensureSemantics();
+      try {
+        final field = find.bySemanticsLabel(ru.loginCode);
+        final node = tester.getSemantics(field);
+        final semantics = node.getSemanticsData();
+        expect(semantics.hasAction(SemanticsAction.setText), isTrue);
+        expect(semantics.hasAction(SemanticsAction.setSelection), isTrue);
+        tester.binding.renderViews.single.owner!.semanticsOwner!.performAction(node.id, SemanticsAction.setText, 'a7k');
+        await tester.pump();
+        final controller = tester.widget<EditableText>(find.byType(EditableText)).controller;
+        expect(controller.text, 'A7K');
+        tester.binding.renderViews.single.owner!.semanticsOwner!.performAction(node.id, SemanticsAction.setSelection, {'base': 1, 'extent': 2});
+        await tester.pump();
+        expect(controller.selection, const TextSelection(baseOffset: 1, extentOffset: 2));
+        expect(clipboardReads, 0);
+        expect(bench.server.asked, isEmpty);
+      } finally {
+        handle.dispose();
+        await leave(tester, bench);
+      }
     });
 
     testWidgets('кнопка открывает бота на экране приложения, ограничение по системам видно', (tester) async {
@@ -203,6 +248,20 @@ void main() {
       await tester.tap(button(ru.renew));
       expect(bench.engine.opened, ['https://t.me/fixture_gate_bot?start=app_renew']);
       await leave(tester, bench);
+    });
+
+    testWidgets('paused subscription opens support, never a different renewal flow', (tester) async {
+      final b = Bench();
+      b.server.on('/fixture-token-1', [reply('subscription_paused')]);
+      await tester.runAsync(b.boot);
+      await show(tester, HomeScreen(controller: b.controller));
+      expect(button(ru.renew), findsNothing);
+      final support = button(ru.support);
+      expect(support, findsWidgets);
+      await tester.ensureVisible(support.first);
+      await tester.tap(support.first);
+      expect(b.engine.opened, [b.controller.session!.helpUrl]);
+      await leave(tester, b);
     });
 
     for (final size in const [Size(320, 568), Size(390, 844), Size(844, 390), Size(1200, 800)]) {

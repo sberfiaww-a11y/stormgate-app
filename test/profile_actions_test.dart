@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stormgate/app.dart';
 import 'package:stormgate/core/settings.dart';
+import 'package:stormgate/core/http.dart';
 import 'package:stormgate/l10n/strings.dart';
 import 'package:stormgate/platform/engine.dart';
 import 'package:stormgate/state/controller.dart';
@@ -73,6 +75,20 @@ void main() {
     await _tapText(t, ru.manageDevices);
     expect(b.engine.opened, [expected]);
     expect(b.engine.started, isEmpty);
+    await t.pumpWidget(const SizedBox());
+    b.controller.dispose();
+  });
+  testWidgets('unlimited account has no renewal action on the profile', (t) async {
+    _viewport(t);
+    final b = Bench();
+    final session = jsonDecode(b.vault.values['session']!) as Map<String, dynamic>;
+    (session['account'] as Map)['unlimited'] = true;
+    b.vault.values['session'] = jsonEncode(session);
+    b.server.on('/fixture-token-1', [const NetworkFailure()]);
+    await _profile(t, b);
+    expect(b.controller.session!.renewUrl, isEmpty);
+    expect(find.text(ru.renew), findsNothing);
+    expect(b.engine.opened, isEmpty);
     await t.pumpWidget(const SizedBox());
     b.controller.dispose();
   });

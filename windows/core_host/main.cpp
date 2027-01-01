@@ -28,13 +28,13 @@
 
 #include "config_check.h"
 #include "proxy.h"
+#include "protocol.h"
 #include "shared/digest.h"
 
 namespace {
 
 constexpr size_t kConfigLimit = 4 * 1024 * 1024;
 constexpr DWORD kStartLimit = 20 * 1000;
-constexpr DWORD kAdapterLimit = 8 * 1000;  // дольше состояния адаптера не ждём: ядро с ошибкой TUN само завершается
 constexpr DWORD kSteady = 60 * 1000;  // столько ядро должно проработать, чтобы счёт повторов начался заново
 constexpr DWORD kPauses[] = {500, 1000, 2000, 5000, 10000};
 
@@ -175,10 +175,11 @@ class Link {
   // Возвращается, когда приложение попросило остановиться или исчезло.
   void WaitForStop() {
     char buffer[64];
+    StopCommandReader reader;
     while (true) {
       const int got = ::recv(socket_, buffer, static_cast<int>(sizeof(buffer)), 0);
       if (got <= 0) return;
-      if (std::string(buffer, static_cast<size_t>(got)).find("STOP") != std::string::npos) return;
+      if (reader.Consume(std::string_view(buffer, static_cast<size_t>(got)))) return;
     }
   }
 
@@ -351,7 +352,9 @@ Outcome WaitUntilReady(const Core& core, const Options& options, HANDLE stop) {
     if (signal == WAIT_OBJECT_0) return Outcome::kStopped;
     if (signal == WAIT_OBJECT_0 + 1) return Outcome::kDied;
     if (!Listening(options.control)) continue;
-    if (options.tun ? AdapterUp() || core.Uptime() > kAdapterLimit : Listening(options.proxy)) return Outcome::kReady;
+    const bool adapter = options.tun && AdapterUp();
+    const bool proxy = !options.tun && Listening(options.proxy);
+    if (NativeReady(true, options.tun, adapter, proxy)) return Outcome::kReady;
   }
   return Outcome::kDied;
 }
@@ -448,8 +451,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, wchar_t*, int) {
   ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
   const Options options = ReadOptions();
   if (options.restore) {
-    RestoreProxy();
-    return EXIT_SUCCESS;
+    return RestoreProxy() ? EXIT_SUCCESS : EXIT_FAILURE;
   }
   if (options.check) return Check();
   if (options.port == 0 || options.control == 0 || options.token.size() < 32 || (!options.tun && options.proxy == 0)) return EXIT_FAILURE;

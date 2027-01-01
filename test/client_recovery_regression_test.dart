@@ -6,6 +6,7 @@ import 'package:stormgate/core/http.dart';
 import 'package:stormgate/core/core_config.dart';
 import 'package:stormgate/core/subscription.dart';
 import 'package:stormgate/core/profiles.dart';
+import 'package:stormgate/core/session.dart';
 import 'package:stormgate/platform/engine.dart';
 import 'package:stormgate/state/controller.dart';
 
@@ -42,7 +43,7 @@ void main() {
     b.engine.rememberOk = false;
     await c.select(c.profiles!.of(LocationGroup.sweden).first);
     await Bench.calm();
-    expect(c.notice.value?.code, NoticeCode.notSaved);
+    expect(c.notice.value?.code, NoticeCode.routeNotSaved);
     expect(c.routeVerified, isTrue, reason: 'failure saving recovery does not fabricate loss of the live connection');
   });
 
@@ -257,7 +258,9 @@ void main() {
     addTearDown(c.dispose);
     final fresh = changedProfile('latest-route.test');
     final old = parseSubscription(reply('subscription_full').body).profiles!;
-    b.vault.values['profiles'] = packBody(fresh.body);
+    final owner = Session.decode(b.vault.values['session'])!.withCacheId('a' * 48);
+    b.vault.values['session'] = owner.encode();
+    b.vault.values['profiles'] = packOwnedBody(owner.cacheId, fresh.body);
     b.server.on(subscriptionPath, [fresh]);
     b.engine.running = RunningTunnel(
       event: EngineEvent(LinkState.on, since: b.now, configurationRevision: configurationRevision(old)),
@@ -353,7 +356,7 @@ void main() {
     expect(c.session!.subscriptionUrl.path, '/fixture-token-2');
     expect(c.profiles!.profiles.length, 5);
     expect(b.vault.values['session'], contains('fixture-token-2'));
-    final packed = unpackBody(b.vault.values['profiles'])!;
+    final packed = unpackOwnedBody(c.session!.cacheId, b.vault.values['profiles'])!;
     expect(packed, isNot(contains('replacement-route.test')));
     expect(parseSubscription(packed).profiles!.profiles.length, 5);
     expect(b.engine.started.length, 1, reason: 'old catalogue cannot restart the tunnel for a new account');
@@ -397,6 +400,150 @@ void main() {
     expect(c.link, LinkState.off);
     expect(b.engine.running, isNull);
     expect(b.engine.forgotten, isTrue);
+    expect(b.engine.started, isEmpty);
+  });
+
+  test('failed vault clear leaves durable cleanup marker and blocks restore or replacement', () async {
+    final b = Bench(), c = b.controller;
+    await b.boot();
+    final oldOwner = c.session!.cacheId;
+    final oldProfiles = b.vault.values['profiles']!;
+    await c.connect();
+    await Bench.calm();
+    b.vault.failClear = true;
+    expect(await c.signOut(), isFalse);
+    expect(c.signedIn, isFalse);
+    expect(c.notice.value?.code, NoticeCode.signOutFailed);
+    expect(b.settings.value.logoutPending, isTrue);
+    expect(b.vault.values['session'], isNotNull);
+    final next = Bench(signedIn: false), n = next.controller;
+    addTearDown(n.dispose);
+    next.settings.value = b.settings.value;
+    next.vault.values.addAll(b.vault.values);
+    next.vault.failClear = true;
+    c.dispose();
+    await next.boot();
+    expect(n.bootStage, BootStage.failed);
+    expect(n.signedIn, isFalse);
+    expect(n.profiles, isNull);
+    expect(next.engine.started, isEmpty);
+    next.vault.failClear = false;
+    await next.boot();
+    expect(n.booted, isTrue);
+    expect(next.settings.value.logoutPending, isFalse);
+    expect(next.vault.values, isEmpty);
+    next.server.on(subscriptionPath, [const NetworkFailure()]);
+    expect(await n.login('C7K9M2'), isNull);
+    expect(n.session!.cacheId, isNot(oldOwner), reason: 'even the same subscription link has a different login owner');
+    expect(n.profiles, isNull);
+    // Simulate surviving or otherwise misplaced ciphertext from another login.
+    next.vault.values['profiles'] = oldProfiles;
+    final reopened = Bench(signedIn: false), r = reopened.controller;
+    addTearDown(r.dispose);
+    reopened.vault.values.addAll(next.vault.values);
+    reopened.server.on(subscriptionPath, [const NetworkFailure()]);
+    await reopened.boot();
+    expect(r.signedIn, isTrue);
+    expect(r.profiles, isNull);
+    expect(reopened.engine.started, isEmpty);
+  });
+
+  test('confirmed subscription denial stops and forgets live tunnel but keeps account for renewal', () async {
+    for (final fixture in ['subscription_paused', 'subscription_expired', 'subscription_device_limit']) {
+      final b = Bench(), c = b.controller;
+      await b.boot();
+      await c.connect();
+      await Bench.calm();
+      expect(c.routeVerified, isTrue);
+      b.server.on(subscriptionPath, [reply(fixture)]);
+      expect(await c.refresh(), isTrue);
+      await Bench.calm();
+      expect(c.signedIn, isTrue);
+      expect(c.hasAccess, isFalse);
+      expect(c.routeVerified, isFalse);
+      expect(c.link, LinkState.off);
+      expect(b.engine.stops, 1);
+      expect(b.engine.forgotten, isTrue);
+      expect(c.profiles, isNull);
+      c.dispose();
+    }
+  });
+
+  test('transient refresh failure does not disconnect a verified route', () async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    await b.boot();
+    await c.connect();
+    await Bench.calm();
+    b.server.on(subscriptionPath, [const NetworkFailure()]);
+    expect(await c.refresh(), isFalse);
+    expect(c.routeVerified, isTrue);
+    expect(b.engine.stops, 0);
+    expect(b.engine.forgotten, isFalse);
+  });
+
+  test('subscribed route changes with stable tags invalidate stale catalogue measurements', () async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    await b.boot();
+    final selected = c.selected!;
+    await c.measure();
+    expect(c.pingOf(selected).state, PingState.reached);
+    await c.refresh();
+    expect(c.pingOf(selected).state, PingState.reached, reason: 'identical poll is not a catalogue change');
+    b.server.on(subscriptionPath, [changedProfile()]);
+    await c.refresh();
+    expect(c.selected!.tag, selected.tag);
+    expect(c.pingOf(c.selected!).state, PingState.unknown);
+  });
+
+  test('cold Android native connecting without control remains connecting and uses later native ON', () async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    b.engine.running = const RunningTunnel(event: EngineEvent(LinkState.connecting), control: null);
+    await b.boot();
+    expect(c.link, LinkState.connecting);
+    expect(c.routeVerified, isFalse);
+    final event = EngineEvent(LinkState.on, since: b.now, configurationRevision: configurationRevision(c.profiles!));
+    b.engine.running = RunningTunnel(event: event, control: const ControlPort(41020, 'synthetic'));
+    b.engine.emit(event);
+    await Bench.calm();
+    expect((c.link, c.routeVerified), (LinkState.on, true));
+    expect(b.engine.started, isEmpty);
+    expect(b.boundPorts, [41020]);
+  });
+
+  test('native OFF observed during boot wins over an older delayed attach snapshot', () async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    b.engine.running = const RunningTunnel(event: EngineEvent(LinkState.connecting), control: null);
+    final held = b.engine.holdAttach = Completer<void>();
+    final boot = c.boot();
+    await Bench.calm();
+    expect(c.bootStage, BootStage.restore);
+    expect(b.engine.attachments, 1);
+    b.engine.emit(const EngineEvent(LinkState.off));
+    await Bench.calm();
+    held.complete(); // The now-obsolete CONNECTING response arrives after OFF.
+    await boot;
+    await Bench.calm();
+    expect(c.link, LinkState.off);
+    expect(c.routePhase, RoutePhase.none);
+    expect(b.engine.started, isEmpty);
+  });
+
+  test('native cold-restoring tunnel can report normal OFF without leaving a connecting spinner', () async {
+    final b = Bench(), c = b.controller;
+    addTearDown(c.dispose);
+    b.engine.running = const RunningTunnel(event: EngineEvent(LinkState.connecting), control: null);
+    await b.boot();
+    expect(c.link, LinkState.connecting);
+    b.engine.running = null;
+    b.engine.emit(const EngineEvent(LinkState.off));
+    await Bench.calm();
+    expect(c.link, LinkState.off);
+    expect(c.routePhase, RoutePhase.none);
+    expect(c.routeVerified, isFalse);
     expect(b.engine.started, isEmpty);
   });
 

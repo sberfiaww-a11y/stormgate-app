@@ -30,3 +30,8 @@ else()
   message(WARNING "Нет windows/core/sing-box.exe. Скачайте ядро: tool/fetch_core.ps1. Без него соединение не включится.")
 endif()
 target_compile_definitions(StormGateCore PRIVATE "CORE_SHA256=\"${CORE_SHA256}\"")
+
+# Pure unit tests: no network, VPN adapter, registry or system proxy changes.
+add_executable(StormGateNativeProtocolTest "protocol_test.cpp")
+target_compile_features(StormGateNativeProtocolTest PRIVATE cxx_std_17)
+target_compile_options(StormGateNativeProtocolTest PRIVATE /W4 /WX /EHsc /utf-8)
