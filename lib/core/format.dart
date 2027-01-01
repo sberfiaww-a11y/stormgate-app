@@ -31,16 +31,20 @@ String formatDate(DateTime moment, {required bool russian}) {
   return russian ? '${two(at.day)}.${two(at.month)}.${at.year}' : '${at.day} ${_months[at.month - 1]} ${at.year}';
 }
 
+/// Русская форма слова при числе: одна для 1 и 21, другая для 2–4, третья для остальных.
+String plural(int count, String one, String few, String many) {
+  final tail = count % 100;
+  return switch (count % 10) {
+    1 when tail != 11 => one,
+    2 || 3 || 4 when tail < 12 || tail > 14 => few,
+    _ => many,
+  };
+}
+
 /// `1 день`, `3 дня`, `12 дней`; в английском две формы.
 String formatDays(int count, {required bool russian}) {
   if (!russian) return count == 1 ? '1 day' : '$count days';
-  final tail = count % 100;
-  final word = switch (count % 10) {
-    1 when tail != 11 => 'день',
-    2 || 3 || 4 when tail < 12 || tail > 14 => 'дня',
-    _ => 'дней',
-  };
-  return '$count $word';
+  return '$count ${plural(count, 'день', 'дня', 'дней')}';
 }
 
 /// Подставляет значения вместо `{имя}`.

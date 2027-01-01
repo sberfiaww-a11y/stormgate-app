@@ -3,7 +3,8 @@
 <resources>
     <string name="app_name" translatable="false">StormGate</string>
     <string name="channel">Connection status</string>
-    <string name="on">Connected</string>
+    <string name="on">Route not verified</string>
     <string name="connecting">Connecting…</string>
+    <string name="stopping">Disconnecting…</string>
     <string name="disconnect">Disconnect</string>
 </resources>

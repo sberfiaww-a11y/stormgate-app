@@ -3,34 +3,68 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import '../config.dart';
+import 'theme.dart';
 import 'vector.dart';
 
 /// Знак «Метель» на чистом чёрном бейдже. Координаты взяты из `index.html` сайта.
 class MetelBadge extends StatelessWidget {
-  const MetelBadge({super.key, required this.size, this.winter = seasonWinter, this.glow = true});
+  const MetelBadge({super.key, required this.size, this.winter = seasonWinter});
 
   final double size;
 
   /// Новогодняя шапка. По умолчанию ею управляет флаг `SEASON_WINTER`.
   final bool winter;
-  final bool glow;
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(size * 0.31);
+    final radius = BorderRadius.circular(size * 0.33);
     return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        color: const Color(0xFF000000),
-        border: Border.all(color: const Color(0x24FFFFFF)),
-        boxShadow: glow ? [BoxShadow(color: const Color(0x337DD3FC), blurRadius: size * 0.42, offset: Offset(0, size * 0.14))] : null,
-      ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: CustomPaint(size: Size.square(size), painter: _MetelPainter(winter)),
+      decoration: BoxDecoration(borderRadius: radius, color: const Color(0xFF000000)),
+      // Ночью чёрный бейдж почти сливается со стеной, поэтому его край обведён волосной линией.
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(borderRadius: radius, border: Border.all(color: Ice.line)),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: CustomPaint(size: Size.square(size), painter: _MetelPainter(winter)),
+        ),
       ),
     );
   }
+}
+
+/// Знак и название поверх стены. [line] добавляет вторую строку.
+class Brand extends StatelessWidget {
+  const Brand({super.key, this.line = '', this.lineColor = Ice.muted, this.small = false});
+
+  final String line;
+  final Color lineColor;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      MetelBadge(size: small ? 34 : 40),
+      const SizedBox(width: 11),
+      Flexible(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('StormGate', maxLines: 1, overflow: TextOverflow.ellipsis, style: Font.title.copyWith(fontSize: small ? 16 : 19)),
+            if (line.isNotEmpty)
+              Text(
+                line,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Font.small.copyWith(color: lineColor.onSurface(context)),
+              ),
+          ],
+        ),
+      ),
+    ],
+  );
 }
 
 class _MetelPainter extends CustomPainter {

@@ -59,16 +59,10 @@ class RunningTunnel {
 }
 
 /// Действия, которые приходят не с экрана приложения: значок в трее и уведомление.
-enum EngineCommand { toggle, quit }
+enum EngineCommand { toggle, quit, shown, hidden }
 
 class DeviceInfo {
-  const DeviceInfo({
-    required this.id,
-    required this.system,
-    required this.version,
-    required this.model,
-    required this.dataDir,
-  });
+  const DeviceInfo({required this.id, required this.system, required this.version, required this.model, required this.dataDir});
 
   /// Отпечаток устройства. Исходный системный номер из него не восстановить.
   final String id;
@@ -81,14 +75,14 @@ class DeviceInfo {
 
   /// Заголовки, по которым сервер узнаёт устройство и считает занятые места.
   Map<String, String> headers(String language) => {
-        'User-Agent': 'StormGateApp/$appVersion',
-        'Accept': 'application/json',
-        'Accept-Language': language,
-        'x-hwid': id,
-        'x-device-os': systemName,
-        'x-ver-os': _plain(version),
-        'x-device-model': _plain(model),
-      };
+    'User-Agent': 'StormGateApp/$appVersion',
+    'Accept': 'application/json',
+    'Accept-Language': language,
+    'x-hwid': id,
+    'x-device-os': systemName,
+    'x-ver-os': _plain(version),
+    'x-device-model': _plain(model),
+  };
 
   /// Заголовок HTTP передаёт только печатные знаки ASCII.
   static String _plain(String text) {

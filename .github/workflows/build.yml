@@ -1,7 +1,7 @@
 # Сборка StormGate для Android и Windows.
 #
-# Запрос на слияние и ветка main: анализ, тесты и пробные сборки. Без ключа подписи APK получает отладочную подпись.
-# Метка v1.2.3: выпуск. Файлы и latest.json попадают в черновик GitHub Release, публикует его владелец.
+# Запрос на слияние, ветка main и ручной запуск: анализ, тесты и пробные сборки с отладочной подписью.
+# Push защищённой метки v1.2.3: отдельная подпись Android, затем черновик GitHub Release для приёмки владельцем.
 #
 # Какие переменные и секреты нужны, написано в docs/RELEASE.md.
 name: Сборка
@@ -26,10 +26,11 @@ env:
   API_BASE: ${{ vars.API_BASE }}
   BOT_USERNAME: ${{ vars.BOT_USERNAME }}
   UPDATE_MANIFEST: ${{ vars.UPDATE_MANIFEST }}
+  DOWNLOAD_BASE: ${{ vars.DOWNLOAD_BASE }}
   SOURCE_URL: ${{ vars.SOURCE_URL }}
   SEASON_WINTER: ${{ vars.SEASON_WINTER }}
   # Для выпуска недостающая настройка или ключ останавливает сборку, для проверки только предупреждает.
-  RELEASE: ${{ github.ref_type == 'tag' && '--release' || '' }}
+  RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' && '--release' || '' }}
 
 jobs:
   check:
@@ -40,6 +41,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Не выпускать из незащищённой метки
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.ref_protected
+        run: |
+          echo "::error::Для выпуска нужна защищённая метка v*"
+          exit 1
       - name: Версия и настройки
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -131,15 +137,11 @@ jobs:
         with:
           name: libbox
           path: android/app/libs
-      - name: Настройки и ключ подписи
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Настройки, без релизного ключа
         run: |
+          test ! -e android/key.properties
+          test ! -e android/release.keystore
           python3 tool/release.py defines $RELEASE
-          python3 tool/release.py signing $RELEASE
       - name: Универсальный APK
         run: |
           flutter build apk --release --dart-define-from-file=dist/defines.json
@@ -148,9 +150,8 @@ jobs:
         run: |
           flutter build apk --release --target-platform android-arm64 --dart-define-from-file=dist/defines.json
           cp build/app/outputs/flutter-apk/app-release.apk dist/StormGate-android-arm64-v8a.apk
-      - name: Состав и подпись
+      - name: Состав и отладочная подпись
         run: |
-          rm -f android/key.properties android/release.keystore
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           for apk in dist/*.apk; do
             echo "== $apk"
@@ -165,11 +166,73 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: StormGate-android
+          name: android-test-apks
           path: dist/*.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  # Отдельная среда выпуска, без checkout, Flutter, Gradle и кэшей. Ключи среды не доступны пробным сборкам.
+  android-sign:
+    name: Подпись Android для выпуска
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected
+    needs: android
+    runs-on: ubuntu-24.04
+    environment: android-release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-test-apks
+          path: input
+      - name: Подписать два APK и проверить сертификат владельца
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_SIGNER_SHA256; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Не задан параметр среды выпуска $name"
+              exit 1
+            fi
+          done
+          expected=$(printf '%s' "$ANDROID_SIGNER_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::ANDROID_SIGNER_SHA256 должен содержать SHA-256 сертификата владельца"
+            exit 1
+          fi
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/android-sign.XXXXXX")
+          trap 'rm -f "$keydir/release.keystore"; rmdir "$keydir"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keydir/release.keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          mkdir dist
+          for apk in StormGate-android-universal.apk StormGate-android-arm64-v8a.apk; do
+            test -s "input/$apk"
+            "$signer" sign --ks "$keydir/release.keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+              --v4-signing-enabled false --out "dist/$apk" "input/$apk"
+            report=$("$signer" verify --print-certs "dist/$apk")
+            actual=$(printf '%s\n' "$report" | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print tolower($2) }')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::Сертификат APK не совпал с утверждённым сертификатом выпуска"
+              exit 1
+            fi
+            echo "$apk: подпись и сертификат проверены"
+          done
+          unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD ANDROID_KEY_ALIAS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: StormGate-android
+          path: dist/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   windows:
     name: Windows
@@ -219,6 +282,18 @@ jobs:
           $version = python tool\release.py version
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" windows\installer\stormgate.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Фактическое состояние подписей Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build\windows\x64\runner\Release'
+          foreach ($file in @("$release\StormGate.exe", "$release\StormGateCore.exe", 'dist\StormGate-windows-x64-setup.exe')) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            Write-Output "$file : $($signature.Status)"
+            if ($signature.Status -ne 'Valid') {
+              Write-Warning 'Подпись Windows не подтверждена. Только проверка, не публикация клиентам.'
+            }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: StormGate-windows
@@ -231,8 +306,8 @@ jobs:
 
   release:
     name: Черновик выпуска
-    if: github.ref_type == 'tag'
-    needs: [android, windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected
+    needs: [android-sign, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -243,14 +318,23 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: StormGate-*
+          name: StormGate-android
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: StormGate-windows
+          path: dist
       - name: latest.json и контрольные суммы
         env:
           BASE: ${{ vars.DOWNLOAD_BASE || format('https://github.com/{0}/releases/download/{1}', github.repository, github.ref_name) }}
         run: |
           python3 tool/release.py manifest --base "$BASE" --notes "$RUNNER_TEMP/notes.md"
+          cat >> "$RUNNER_TEMP/notes.md" <<'NOTE'
+
+          > Черновик для приёмки. Не публикуйте до проверки Windows Authenticode, происхождения всех артефактов и устройств. SHA-256 в latest.json удостоверяет совпадение байтов, но не заменяет подпись или подтверждение происхождения.
+          >
+          > Acceptance draft. Do not publish before Windows Authenticode, artifact provenance and physical device checks. SHA-256 verifies byte integrity, not publisher authenticity or provenance.
+          NOTE
           cat dist/latest.json dist/SHA256SUMS.txt
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:

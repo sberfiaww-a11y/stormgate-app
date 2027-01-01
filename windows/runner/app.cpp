@@ -19,11 +19,13 @@ constexpr UINT kActionMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT_PTR kShowTimer = 1;
 constexpr UINT_PTR kLeaveTimer = 2;
+constexpr UINT_PTR kTrayRetryTimer = 3;
+constexpr UINT kTrayRetryLimit = 2000;
 constexpr UINT kShowLimit = 6000;    // окно покажется, даже если первый кадр задержался
 constexpr UINT kLeaveLimit = 12000;  // столько ждём, пока приложение снимет соединение перед выходом
 constexpr DWORD kLinkLimit = 1024;
 
-constexpr COLORREF kNight = RGB(5, 7, 12);
+constexpr COLORREF kNight = RGB(8, 12, 18);
 constexpr COLORREF kSnow = RGB(238, 244, 255);
 constexpr int kWidth = 420;
 constexpr int kHeight = 800;
@@ -32,15 +34,26 @@ constexpr int kLeastHeight = 600;
 
 int Scale(int size, UINT dpi) { return ::MulDiv(size, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI); }
 
-// Рамка окна продолжает ночной фон приложения. Windows 10 знает только первое свойство, остальные пропустит.
-void PaintFrame(HWND window) {
+// Match the first native frame to Flutter's platform brightness.
+bool LightAppearance() {
+  DWORD light = 0;
+  DWORD size = sizeof(light);
+  return ::RegGetValueW(HKEY_CURRENT_USER,
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && light != 0;
+}
+
+void PaintFrame(HWND window, std::optional<bool> appearance = std::nullopt) {
   constexpr DWORD kDarkMode = 20;
   constexpr DWORD kCaptionColor = 35;
   constexpr DWORD kTextColor = 36;
-  const BOOL dark = TRUE;
+  const bool light = appearance.value_or(LightAppearance());
+  const BOOL dark = light ? FALSE : TRUE;
+  const COLORREF caption = light ? RGB(228, 232, 237) : kNight;
+  const COLORREF text = light ? RGB(10, 21, 36) : kSnow;
   ::DwmSetWindowAttribute(window, kDarkMode, &dark, sizeof(dark));
-  ::DwmSetWindowAttribute(window, kCaptionColor, &kNight, sizeof(kNight));
-  ::DwmSetWindowAttribute(window, kTextColor, &kSnow, sizeof(kSnow));
+  ::DwmSetWindowAttribute(window, kCaptionColor, &caption, sizeof(caption));
+  ::DwmSetWindowAttribute(window, kTextColor, &text, sizeof(text));
 }
 
 const flutter::EncodableValue* Find(const flutter::EncodableValue* map, const char* key) {
@@ -72,7 +85,7 @@ bool App::Open(HINSTANCE instance, const flutter::DartProject& project, bool hid
   type.hInstance = instance;
   type.hIcon = ::LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
   type.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-  type.hbrBackground = ::CreateSolidBrush(kNight);
+  type.hbrBackground = ::CreateSolidBrush(LightAppearance() ? RGB(228, 232, 237) : kNight);
   type.lpszClassName = kWindowClass;
   if (::RegisterClassExW(&type) == 0) return false;
 
@@ -107,11 +120,12 @@ bool App::Open(HINSTANCE instance, const flutter::DartProject& project, bool hid
   ::SetParent(content_, window_);
   ::MoveWindow(content_, 0, 0, area.right, area.bottom, TRUE);
 
-  tray_.Add(instance, window_, kTrayMessage);
-  awake_ = !hidden;
+  const bool available = tray_.Add(instance, window_, kTrayMessage);
+  awake_ = !hidden || !available;
+  if (!available) ::SetTimer(window_, kTrayRetryTimer, kTrayRetryLimit, nullptr);
   if (awake_) {
     // Окно появляется вместе с первым кадром: пустого тёмного прямоугольника человек не видит.
-    controller_->engine()->SetNextFrameCallback([this]() { Show(); });
+    controller_->engine()->SetNextFrameCallback([this]() { if (awake_) Show(); });
     controller_->ForceRedraw();
     ::SetTimer(window_, kShowTimer, kShowLimit, nullptr);
   }
@@ -152,11 +166,16 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noe
       TakeLink(reinterpret_cast<const COPYDATASTRUCT*>(lparam));
       return TRUE;
     case WM_CLOSE:
-      if (busy_) {
+      if (leaving_) return 0;
+      // Closing a window is not quitting the VPN. A reachable tray entry is
+      // mandatory before hiding it. If Explorer is unavailable, keep explicit exit.
+      if (tray_.Restore()) {
         Hide();
-        if (FirstTime(L"TrayHint")) tray_.Remind();
+        if (FirstTime(L"TrayHintV2")) tray_.Remind();
       } else {
-        ::DestroyWindow(window);
+        const int answer = ::MessageBoxW(window, L"StormGate cannot show its tray icon. Disconnect and exit instead?\n\n"
+            L"Значок StormGate недоступен. Отключиться и выйти?", L"StormGate", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2);
+        if (answer == IDYES) Leave();
       }
       return 0;
     case WM_ENDSESSION:
@@ -165,8 +184,12 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noe
       return 0;
     case WM_TIMER:
       ::KillTimer(window, wparam);
-      if (wparam == kShowTimer) Show();
+      if (wparam == kShowTimer && awake_) Show();
       if (wparam == kLeaveTimer) ::DestroyWindow(window);
+      if (wparam == kTrayRetryTimer && !tray_.Restore()) {
+        if (!awake_) Show();
+        ::SetTimer(window, kTrayRetryTimer, kTrayRetryLimit, nullptr);
+      }
       return 0;
     case WM_GETMINMAXINFO: {
       const UINT dpi = ::GetDpiForWindow(window);
@@ -185,7 +208,10 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noe
       break;
   }
   if (taskbar_created_ != 0 && message == taskbar_created_) {
-    tray_.Restore();
+    if (!tray_.Restore()) {
+      if (!awake_) Show();
+      ::SetTimer(window, kTrayRetryTimer, kTrayRetryLimit, nullptr);
+    }
     return 0;
   }
   if (controller_ != nullptr) {
@@ -193,6 +219,10 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noe
     if (answer.has_value()) return *answer;
   }
   switch (message) {
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+      PaintFrame(window, appearance_);
+      break;
     case WM_FONTCHANGE:
       if (controller_ != nullptr) controller_->engine()->ReloadSystemFonts();
       break;
@@ -229,21 +259,30 @@ void App::Show() {
   Stretch();
   ::ShowWindow(window_, ::IsIconic(window_) ? SW_RESTORE : SW_SHOW);
   ::SetForegroundWindow(window_);
+  if (listening_) Tell("visibility", L"shown");
 }
 
 void App::Hide() {
+  ::KillTimer(window_, kShowTimer);
   awake_ = false;
   ::ShowWindow(window_, SW_HIDE);
   Stretch();
+  if (listening_) Tell("visibility", L"hidden");
 }
 
 // Перед выходом приложение снимает соединение. Если оно не отвечает, помощник уберёт всё сам, когда исчезнет канал.
 void App::Leave() {
-  if (!busy_ || !listening_) {
+  if (leaving_) return;
+  leaving_ = true;
+  if (!listening_) {
+    // Dart has not acquired its session yet; no Windows tunnel can have started.
     ::DestroyWindow(window_);
     return;
   }
-  Hide();
+  // Keep the shutdown observable. In particular never hide before the user can
+  // see that accepting Quit stops the active connection.
+  if (busy_ && !awake_) Show();
+  toggle_enabled_ = false;
   ::SetTimer(window_, kLeaveTimer, kLeaveLimit, nullptr);
   Tell("quit", std::wstring());
 }
@@ -256,7 +295,7 @@ void App::FromTray(UINT event, int x, int y) {
       Show();
       break;
     case TrayChoice::kToggle:
-      Tell("toggle", std::wstring());
+      if (!leaving_ && toggle_enabled_) Tell("toggle", std::wstring());
       break;
     case TrayChoice::kQuit:
       Leave();
@@ -295,7 +334,8 @@ void App::Answer(const Call& call, Result result) {
     }));
   } else if (name == "link") {
     listening_ = true;
-    if (!awake_) Stretch();  // раньше сообщать Flutter о скрытом окне бесполезно: он ещё не слушал
+    if (!awake_) Stretch();
+    Tell("visibility", awake_ ? L"shown" : L"hidden");  // раньше сообщать Flutter о скрытом окне бесполезно: он ещё не слушал
     if (link_.empty()) {
       result->Success();
     } else {
@@ -365,12 +405,26 @@ void App::Describe(const Value* arguments) {
   const std::wstring state = Text(Find(arguments, "state"));
   busy_ = !state.empty() && state != L"off";
   TrayLabels labels;
-  labels.on = state == L"on";
+  const bool running = state == L"on";
+  const std::wstring appearance = Text(Find(arguments, "appearance"));
+  appearance_ = appearance == L"day" ? std::optional<bool>(true) :
+      appearance == L"night" ? std::optional<bool>(false) : std::nullopt;
+  PaintFrame(window_, appearance_);
+  const bool ready = Text(Find(arguments, "ready")) == L"true";
+  toggle_enabled_ = ready && !leaving_ && state != L"stopping" &&
+      (busy_ || Text(Find(arguments, "signedIn")) == L"true");
+  labels.on = running && Text(Find(arguments, "route")) == L"verified";
+  labels.active = busy_;
+  labels.toggle_enabled = toggle_enabled_;
   labels.location = Text(Find(arguments, "title"));
-  labels.status = Text(Find(arguments, labels.on ? "on" : busy_ ? "connecting" : "off"));
+  labels.status = Text(Find(arguments, state == L"stopping" ? "stopping" : running ? "on" : busy_ ? "connecting" : "off"));
   labels.toggle = Text(Find(arguments, busy_ ? "disconnect" : "connect"));
   labels.open = Text(Find(arguments, "open"));
   labels.quit = Text(Find(arguments, "quit"));
   labels.hint = Text(Find(arguments, "hint"));
   tray_.Describe(labels);
+  if (!tray_.Available()) {
+    if (!awake_) Show();
+    ::SetTimer(window_, kTrayRetryTimer, kTrayRetryLimit, nullptr);
+  }
 }

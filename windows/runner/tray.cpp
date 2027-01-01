@@ -9,30 +9,40 @@ HICON SmallIcon(HINSTANCE instance, int id) {
                                          ::GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
 }
 
-void AddItem(HMENU menu, TrayChoice choice, const std::wstring& text) {
-  if (!text.empty()) ::AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(choice), text.c_str());
+void AddItem(HMENU menu, TrayChoice choice, const std::wstring& text, bool enabled = true) {
+  if (!text.empty()) ::AppendMenuW(menu, MF_STRING | (enabled ? 0 : MF_GRAYED), static_cast<UINT_PTR>(choice), text.c_str());
 }
 
 }  // namespace
 
-void Tray::Add(HINSTANCE instance, HWND window, UINT message) {
+bool Tray::Add(HINSTANCE instance, HWND window, UINT message) {
   window_ = window;
   message_ = message;
   on_ = SmallIcon(instance, IDI_TRAY_ON);
   off_ = SmallIcon(instance, IDI_TRAY_OFF);
-  Restore();
+  return Restore();
 }
 
-void Tray::Restore() {
-  if (window_ == nullptr) return;
+bool Tray::Restore() {
+  if (window_ == nullptr || on_ == nullptr || off_ == nullptr) return false;
   NOTIFYICONDATAW data = Data();
-  if (::Shell_NotifyIconW(NIM_ADD, &data)) ::Shell_NotifyIconW(NIM_SETVERSION, &data);
+  added_ = ::Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+  // A previously added icon may have survived the Explorer message or retry.
+  if (!added_) added_ = ::Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+  if (added_ && !::Shell_NotifyIconW(NIM_SETVERSION, &data)) {
+    // This runner interprets NOTIFYICON_VERSION_4 callbacks only. Don't hide the
+    // user's only window if Windows cannot provide the corresponding tray target.
+    ::Shell_NotifyIconW(NIM_DELETE, &data);
+    added_ = false;
+  }
+  return added_;
 }
 
 void Tray::Remove() {
   if (window_ == nullptr) return;
   NOTIFYICONDATAW data = Data();
   ::Shell_NotifyIconW(NIM_DELETE, &data);
+  added_ = false;
   window_ = nullptr;
   if (on_ != nullptr) ::DestroyIcon(on_);
   if (off_ != nullptr) ::DestroyIcon(off_);
@@ -43,11 +53,12 @@ void Tray::Describe(const TrayLabels& labels) {
   labels_ = labels;
   if (window_ == nullptr) return;
   NOTIFYICONDATAW data = Data();
-  ::Shell_NotifyIconW(NIM_MODIFY, &data);
+  added_ = ::Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+  if (!added_) Restore();
 }
 
 void Tray::Remind() {
-  if (window_ == nullptr || labels_.hint.empty()) return;
+  if (window_ == nullptr || !added_ || labels_.hint.empty()) return;
   NOTIFYICONDATAW data = Data();
   data.uFlags |= NIF_INFO;
   data.dwInfoFlags = NIIF_RESPECT_QUIET_TIME;
@@ -64,7 +75,7 @@ TrayChoice Tray::Ask(int x, int y) const {
     ::AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, state.c_str());
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   }
-  AddItem(menu, TrayChoice::kToggle, labels_.toggle);
+  AddItem(menu, TrayChoice::kToggle, labels_.toggle, labels_.toggle_enabled);
   AddItem(menu, TrayChoice::kOpen, labels_.open.empty() ? L"StormGate" : labels_.open);
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AddItem(menu, TrayChoice::kQuit, labels_.quit.empty() ? L"Quit" : labels_.quit);
@@ -89,7 +100,7 @@ NOTIFYICONDATAW Tray::Data() const {
   data.hIcon = labels_.on ? on_ : off_;
   std::wstring tip = L"StormGate";
   if (!labels_.status.empty()) tip += L" · " + labels_.status;
-  if (labels_.on && !labels_.location.empty()) tip += L"\n" + labels_.location;
+  if (labels_.active && !labels_.location.empty()) tip += L"\n" + labels_.location;
   ::wcsncpy_s(data.szTip, tip.c_str(), _TRUNCATE);
   return data;
 }

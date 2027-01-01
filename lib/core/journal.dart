@@ -20,11 +20,19 @@ class Journal {
   }
 
   /// Текст для отправки. Шапка описывает сборку и систему, но не человека и не устройство.
-  String export(Map<String, String> about) => [
-        for (final MapEntry(:key, :value) in about.entries) '$key: $value',
-        '',
-        ..._lines,
-      ].join('\n');
+  String export(Map<String, String> about) =>
+      [for (final MapEntry(:key, :value) in about.entries) '$key: $value', '', ..._lines].join('\n');
+
+  /// Only fixed lifecycle milestones may leave the app; engine messages are arbitrary text.
+  /// This deliberately discards all event arguments, even ones the best-effort redactor would miss.
+  Iterable<String> get safeMilestones sync* {
+    final pattern = RegExp(
+      r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z) (Вход выполнен|Соединение установлено|Соединение завершено|Маршрут не отвечает)$',
+    );
+    for (final line in _lines.where(pattern.hasMatch)) {
+      yield line;
+    }
+  }
 
   void clear() => _lines.clear();
 

@@ -2,19 +2,20 @@
 
     version    номер версии из pubspec.yaml, с --tag сверяет его с меткой
     defines    настройки сборки для --dart-define-from-file
-    signing    ключ подписи Android из секретов
+    signing    явная локальная подготовка подписи Android, не используется в CI
     manifest   latest.json и контрольные суммы готовых файлов
 """
 import argparse
 import base64
 import binascii
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -49,13 +50,37 @@ def _https(name: str, value: str, *, origin: bool = False) -> str:
     return value.rstrip("/") if origin else value
 
 
+def download_origin(value: str) -> str:
+    """Явно заданный HTTPS origin для файлов выпуска. Не выводит сомнительные значения в журнал."""
+    message = "DOWNLOAD_BASE: нужен однозначный HTTPS адрес каталога"
+    try:
+        if not value or any(ord(c) < 33 or ord(c) == 127 for c in value) or "\\" in value or "?" in value or "#" in value:
+            raise ValueError
+        link = urlsplit(value)
+        host = link.hostname or ""
+        port = link.port
+        if link.scheme != "https" or not host or "@" in link.netloc or "%" in host or port == 0:
+            raise ValueError
+        if ":" in host:
+            host = "[" + ipaddress.IPv6Address(host).compressed + "]"
+        elif not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", host):
+            raise ValueError
+        for part in (unquote(part, errors="strict") for part in link.path.split("/")):
+            if part in (".", "..") or "/" in part or "\\" in part or any(ord(c) < 32 or ord(c) == 127 for c in part):
+                raise ValueError
+    except (ValueError, UnicodeError):
+        raise Problem(message) from None
+    return "https://" + host + (f":{port}" if port and port != 443 else "")
+
+
 def defines(env, version: str) -> tuple[dict[str, str], list[str]]:
     """Настройки сборки и список того, чего не хватает для выпуска."""
     repository = f"https://github.com/{env['GITHUB_REPOSITORY']}" if env.get("GITHUB_REPOSITORY") else ""
     api, bot = env.get("API_BASE", "").strip(), env.get("BOT_USERNAME", "").strip().removeprefix("@")
     manifest = env.get("UPDATE_MANIFEST", "").strip() or (f"{repository}/releases/latest/download/latest.json" if repository else "")
     source = env.get("SOURCE_URL", "").strip() or repository
-    winter = env.get("SEASON_WINTER", "").strip().lower() or "true"
+    download = env.get("DOWNLOAD_BASE", "").strip()
+    winter = env.get("SEASON_WINTER", "").strip().lower() or "false"
     if winter not in ("true", "false"):
         raise Problem("SEASON_WINTER: допустимы true и false")
     if bot and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", bot):
@@ -65,6 +90,7 @@ def defines(env, version: str) -> tuple[dict[str, str], list[str]]:
         "API_BASE": _https("API_BASE", api, origin=True) if api else "",
         "BOT_USERNAME": bot,
         "UPDATE_MANIFEST": _https("UPDATE_MANIFEST", manifest) if manifest else "",
+        "UPDATE_DOWNLOAD_ORIGIN": download_origin(download) if download else "",
         "SOURCE_URL": _https("SOURCE_URL", source) if source else "",
         "SEASON_WINTER": winter,
     }
@@ -80,7 +106,7 @@ def _property(value: str) -> str:
 
 
 def signing(env, android: Path) -> bool:
-    """Записывает ключ и key.properties. False: ключа нет, сборка пойдёт с отладочной подписью."""
+    """Явная локальная подготовка владельцем. Не трогает ранее сохранённые файлы и не используется в CI."""
     names = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
     missing = [name for name in names if not env.get(name)]
     if len(missing) == len(names):
@@ -91,10 +117,25 @@ def signing(env, android: Path) -> bool:
         keystore = base64.b64decode("".join(env[names[0]].split()), validate=True)
     except binascii.Error:
         raise Problem("ANDROID_KEYSTORE_BASE64: значение не похоже на Base64") from None
-    store = android / "release.keystore"
-    store.write_bytes(keystore)
+    if not keystore:
+        raise Problem("ANDROID_KEYSTORE_BASE64: пустой ключ")
+    store, props = android / "release.keystore", android / "key.properties"
+    if any(p.exists() or p.is_symlink() for p in (store, props)):
+        raise Problem("Файлы подписи уже существуют, заменять их автоматически нельзя")
     lines = {"storeFile": store.resolve().as_posix(), "storePassword": env[names[1]], "keyAlias": env[names[2]], "keyPassword": env[names[3]]}
-    (android / "key.properties").write_text("".join(f"{name}={_property(value)}\n" for name, value in lines.items()), "ascii")
+    # Проверить преобразование до создания ключа; не оставлять файл при ошибке пароля.
+    properties = "".join(f"{name}={_property(value)}\n" for name, value in lines.items()).encode("ascii")
+    created = []
+    try:
+        for path, content in ((store, keystore), (props, properties)):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            created.append(path)
+            with os.fdopen(fd, "wb") as output:
+                output.write(content)
+    except OSError:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise Problem("Не удалось создать новые файлы подписи; существующие файлы не изменены") from None
     return True
 
 
@@ -110,6 +151,7 @@ def manifest(dist: Path, base: str, version: str, notes: dict[str, str]) -> dict
     lost = [name for name in BUILDS if not (dist / name).is_file()]
     if lost:
         raise Problem("Нет готовых файлов: " + ", ".join(lost))
+    download_origin(base)  # та же проверка, что при закреплении origin в клиентском приложении
     base = _https("DOWNLOAD_BASE", base).rstrip("/")
 
     def build(name: str) -> dict:

@@ -3,6 +3,11 @@
 Строки `ru` и `en` попадают в `latest.json`: приложение показывает их рядом с кнопкой обновления.
 Перед выпуском добавьте сюда раздел с номером из `pubspec.yaml`, без него сборка остановится.
 
+## 1.1.0
+
+- ru: Новый интерфейс «Просвет»: светлая, тёмная или системная тема; локации, избранное, поиск и читаемые показатели. При запуске показаны реальные стадии подготовки, при ошибке доступен повтор. Подключение подтверждается ответом выбранного маршрута. В Windows закрытие окна сохраняет доступ через трей, явный выход сначала отключает VPN; Android отделяет экран от службы и сохраняет системное действие остановки. В профиле доступны управление устройствами и копирование обезличенной диагностики. Усилена проверка происхождения обновлений.
+- en: New Prosvet interface with system, light or dark appearance, location search, favorites and readable metrics. Startup reflects actual preparation and offers retry on failure. A connection is confirmed only after the selected route answers. On Windows, closing the window keeps access through the tray and Quit requests disconnection first; Android separates its screen from its foreground service with a system Stop action. Device management and copying the redacted diagnostics are available in the profile. Update origin verification is stricter.
+
 ## 1.0.2
 
 - ru: Надёжнее вход и соединение: прежний вход сохраняется, пока не принят новый код, подключение дожидается обновления подписки, замер задержки не зависает. Строже проверяются настройки соединения.

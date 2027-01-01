@@ -47,9 +47,13 @@ class FakeServer {
 
 class MemoryVault implements Vault {
   final Map<String, String> values = {};
+  Completer<void>? holdRead;
 
   @override
-  Future<String?> read(String key) async => values[key];
+  Future<String?> read(String key) async {
+    await holdRead?.future;
+    return values[key];
+  }
 
   @override
   Future<void> write(String key, String value) async => values[key] = value;
@@ -122,6 +126,15 @@ class FakeEngine implements VpnEngine {
   bool allowed = true;
   bool forgotten = false;
   int stops = 0;
+  int exits = 0;
+  int devices = 0;
+  int attachments = 0;
+  int linkReads = 0;
+  Completer<void>? holdDevice;
+  Completer<void>? holdAttach;
+  Completer<void>? holdInitialLink;
+  Completer<void>? holdStop;
+  bool failInitialLink = false;
 
   /// Держит запуск, пока тест не разрешит продолжить: так видно состояние «Подключение».
   Completer<void>? hold;
@@ -152,14 +165,26 @@ class FakeEngine implements VpnEngine {
   Stream<String> get messages => const Stream.empty();
 
   @override
-  Future<DeviceInfo> device() async =>
-      DeviceInfo(id: '0123456789abcdef', system: system, version: '15', model: 'Pixel 8 Про', dataDir: 'unused');
+  Future<DeviceInfo> device() async {
+    devices++;
+    await holdDevice?.future;
+    return DeviceInfo(id: '0123456789abcdef', system: system, version: '15', model: 'Pixel 8 Про', dataDir: 'unused');
+  }
 
   @override
-  Future<String?> initialLink() async => firstLink;
+  Future<String?> initialLink() async {
+    linkReads++;
+    await holdInitialLink?.future;
+    if (failInitialLink) throw const NetworkFailure();
+    return firstLink;
+  }
 
   @override
-  Future<RunningTunnel?> attach() async => running;
+  Future<RunningTunnel?> attach() async {
+    attachments++;
+    await holdAttach?.future;
+    return running;
+  }
 
   @override
   Future<bool> prepare(TunnelMode mode) async => allowed;
@@ -175,6 +200,7 @@ class FakeEngine implements VpnEngine {
   @override
   Future<void> stop() async {
     stops++;
+    await holdStop?.future;
     emit(const EngineEvent(LinkState.off));
   }
 
@@ -203,14 +229,17 @@ class FakeEngine implements VpnEngine {
   Future<void> forget() async => forgotten = true;
 
   @override
-  Future<void> quit() async {}
+  Future<void> quit() async {
+    exits++;
+  }
 }
 
 const String link = 'https://sub.stormgate.test/fixture-token-1';
 
 /// Приложение целиком, без сети и системы.
 class Bench {
-  Bench({CoreSystem system = CoreSystem.android, this.signedIn = true}) : engine = FakeEngine(system: system) {
+  Bench({CoreSystem system = CoreSystem.android, this.signedIn = true, String systemLanguage = "ru"})
+    : engine = FakeEngine(system: system) {
     server
       ..on('/api/app/exchange', [reply('exchange_ok')])
       ..on('/fixture-token-1', [reply('subscription_full')]);
@@ -220,8 +249,12 @@ class Bench {
       vault: vault,
       http: server.send,
       apiBase: 'https://sub.stormgate.test',
+      systemLanguage: systemLanguage,
       settingsStore: (_) => settings,
-      core: (_) => cores.last,
+      core: (control) {
+        boundPorts.add(control.port);
+        return cores.last;
+      },
       clock: () => now,
       port: () async => 40000 + _port++,
       settle: Duration.zero,
@@ -234,6 +267,7 @@ class Bench {
   final MemoryVault vault = MemoryVault();
   final MemorySettings settings = MemorySettings();
   final List<FakeCore> cores = [FakeCore()];
+  final List<int> boundPorts = [];
   late final AppController controller;
   DateTime now = DateTime.utc(2026, 12, 31, 12, 0, 9);
   int _port = 0;

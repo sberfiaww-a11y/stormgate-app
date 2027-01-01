@@ -2,7 +2,7 @@ name: stormgate
 description: StormGate ⚡ — клиент для Android и Windows.
 publish_to: none
 # Номер сборки растёт с каждым выпуском: по нему Android решает, можно ли обновить приложение.
-version: 1.0.2+3
+version: 1.1.0+4
 
 environment:
   sdk: ^3.14.0
@@ -22,3 +22,9 @@ dev_dependencies:
 flutter:
   assets:
     - LICENSE
+    - fonts/OFL.txt
+  fonts:
+    # Переменный шрифт: одна начертательная ось толщины и ось остроты SHRP.
+    - family: Geologica
+      fonts:
+        - asset: fonts/Geologica-StormGate.ttf

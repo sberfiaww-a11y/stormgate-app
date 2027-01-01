@@ -11,6 +11,8 @@ enum Glyph {
   user('M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6'),
   bolt('M13 2 4 14h7l-1 8 9-12h-7z', filled: true),
   refresh('M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3M5 4v4h4M19 20v-4h-4'),
+  bookmark('M6 4h12v17l-6-4-6 4z'),
+  bookmarkFilled('M6 4h12v17l-6-4-6 4z', filled: true),
   device('M9 2h6a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2'),
   calendar('M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4'),
   check('M5 12.5l4.5 4.5L19 7.5'),
@@ -25,7 +27,13 @@ enum Glyph {
   up('M12 19V5M6 11l6-6 6 6'),
   leave('M14 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h8M10 12h11M17 8l4 4-4 4'),
   paste('M9 4h6v3H9zM9 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-3'),
-  message('M4 5h16v11H9l-5 4zM8 9h8M8 12h5');
+  search('M20 20l-5-5M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12'),
+  sort('M4 6h16M4 12h11M4 18h6'),
+  close('M6 6l12 12M18 6 6 18'),
+  pin('M8 3h8l-1 6 4 5H5l4-5zM12 14v7'),
+  message('M4 5h16v11H9l-5 4zM8 9h8M8 12h5'),
+  external('M8 16 16.5 7.5M9 7h8v8'),
+  more('M6 9.5l6 6 6-6');
 
   const Glyph(this.data, {this.filled = false});
 
@@ -33,6 +41,7 @@ enum Glyph {
   final bool filled;
 }
 
+/// Иконка: линия одного веса, цвет задан ночным тоном. Вместе с крупным текстом растёт и она.
 class GlyphIcon extends StatelessWidget {
   const GlyphIcon(this.glyph, {super.key, this.size = 20, this.color = Ice.text});
 
@@ -41,7 +50,8 @@ class GlyphIcon extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: _GlyphPainter(glyph, color));
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size * glyphScale(context)), painter: _GlyphPainter(glyph, color.onSurface(context)));
 }
 
 class _GlyphPainter extends CustomPainter {
@@ -81,16 +91,31 @@ class FlagIcon extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(color: Color(0x3DDCECFF), spreadRadius: 1),
-            BoxShadow(color: Color(0x73000000), blurRadius: 16, offset: Offset(0, 6)),
-          ],
-        ),
-        child: ClipOval(child: CustomPaint(size: Size.square(size), painter: _FlagPainter(group))),
-      );
+  Widget build(BuildContext context) => CustomPaint(
+    // Белые поля флага на светлой карточке держит тонкий контур.
+    foregroundPainter: _RimPainter(Ice.line.onSurface(context)),
+    child: ClipOval(
+      child: CustomPaint(size: Size.square(size), painter: _FlagPainter(group)),
+    ),
+  );
+}
+
+class _RimPainter extends CustomPainter {
+  const _RimPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawCircle(
+    size.center(Offset.zero),
+    size.shortestSide / 2 - 0.5,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..color = color,
+  );
+
+  @override
+  bool shouldRepaint(_RimPainter old) => old.color != color;
 }
 
 class _FlagPainter extends CustomPainter {
@@ -136,10 +161,11 @@ class _FlagPainter extends CustomPainter {
 /// Название с молнией. Системный знак цветной и на каждой платформе свой, поэтому он нарисован в ледяном тоне.
 /// Для чтения вслух и поиска остаётся исходная строка.
 class BoltText extends StatelessWidget {
-  const BoltText(this.text, {super.key, this.style});
+  const BoltText(this.text, {super.key, this.style, this.multiline = false});
 
   final String text;
   final TextStyle? style;
+  final bool multiline;
 
   static final RegExp _bolt = RegExp('⚡\uFE0F?');
 
@@ -150,10 +176,12 @@ class BoltText extends StatelessWidget {
     text.splitMapJoin(
       _bolt,
       onMatch: (_) {
-        spans.add(WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: GlyphIcon(Glyph.bolt, size: (merged.fontSize ?? 16) * 0.95, color: Ice.ice),
-        ));
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: GlyphIcon(Glyph.bolt, size: (merged.fontSize ?? 16) * 0.8, color: Ice.accent),
+          ),
+        );
         return '';
       },
       onNonMatch: (part) {
@@ -164,7 +192,12 @@ class BoltText extends StatelessWidget {
     return Semantics(
       label: text,
       excludeSemantics: true,
-      child: Text.rich(TextSpan(children: spans), style: merged, maxLines: 1, overflow: TextOverflow.ellipsis),
+      child: Text.rich(
+        TextSpan(children: spans),
+        style: merged,
+        maxLines: multiline ? null : 1,
+        overflow: multiline ? TextOverflow.clip : TextOverflow.ellipsis,
+      ),
     );
   }
 }

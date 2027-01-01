@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -161,10 +162,35 @@ void main() {
     testWidgets('срок, устройства и локация на месте', (tester) async {
       final bench = await open(tester);
       expect(find.text('Автовыбор ∞'), findsOneWidget);
-      expect(title('⚡️ Авто'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(LocationCard),
+          matching: find.byWidgetPredicate((w) => w is FlagIcon && w.group == LocationGroup.auto),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('до 02.10.2096'), findsOneWidget);
       expect(find.text('1 из 3'), findsOneWidget);
       await leave(tester, bench);
+    });
+
+    testWidgets('an expired account without a bot link offers a functional refresh rather than dead renewal', (tester) async {
+      final b = Bench();
+      final account = jsonDecode(b.vault.values['session']!) as Map<String, dynamic>;
+      account['links'] = {};
+      b.vault.values['session'] = jsonEncode(account);
+      b.server.on('/fixture-token-1', [reply('subscription_expired')]);
+      await tester.runAsync(b.boot);
+      await show(tester, HomeScreen(controller: b.controller));
+      expect(button(ru.renew), findsNothing);
+      expect(find.text(ru.refreshAccessNote), findsOneWidget);
+      final calls = b.server.asked.length;
+      await tester.ensureVisible(button(ru.refresh));
+      await tester.tap(button(ru.refresh));
+      await tester.runAsync(Bench.calm);
+      expect(b.server.asked.length, greaterThan(calls));
+      expect(b.engine.opened, isEmpty);
+      await leave(tester, b);
     });
 
     testWidgets('истёкшая подписка ведёт к продлению', (tester) async {
@@ -201,6 +227,14 @@ void main() {
       expect(groups, ['⚡️ Авто', 'Россия ⚡️', 'Швеция ⚡️', 'Финляндия ⚡️']);
       final places = [for (final name in groups) tester.getTopLeft(title(name)).dy];
       expect(places, [...places]..sort());
+      // Country accordions are intentionally collapsed; expanding each preserves all original routes.
+      for (final group in LocationGroup.values.where((g) => g != LocationGroup.auto)) {
+        final first = bench.controller.profiles!.of(group).first;
+        expect(find.text(first.title), findsNothing);
+        await tester.ensureVisible(title(group.title));
+        await tester.tap(title(group.title));
+        await tester.pump();
+      }
       for (final profile in bench.controller.profiles!.profiles) {
         expect(find.text(profile.title), findsOneWidget, reason: profile.tag);
       }
@@ -219,6 +253,8 @@ void main() {
       await tester.runAsync(bench.boot);
       await show(tester, LocationsScreen(controller: bench.controller), size: const Size(390, 1500));
       await tester.runAsync(Bench.calm);
+      await tester.pump();
+      await tester.tap(title(LocationGroup.finland.title));
       await tester.pump();
       await tester.tap(find.text('Финляндия · Резерв ∞'));
       await tester.runAsync(Bench.calm);
@@ -310,19 +346,34 @@ void main() {
 
   testWidgets('новогодний слой выключается одним параметром', (tester) async {
     for (final winter in [true, false]) {
-      await show(tester, Backdrop(winter: winter, child: Center(child: MetelBadge(size: 96, winter: winter))));
+      await show(
+        tester,
+        Backdrop(
+          winter: winter,
+          child: Center(child: MetelBadge(size: 96, winter: winter)),
+        ),
+      );
       expect(tester.takeException(), isNull);
     }
     await tester.pumpWidget(const SizedBox());
   });
 
   test('тексты на двух языках полны и нейтральны', () {
-    final forbidden = RegExp(r'(?<![\p{L}])(?:LTE|ЛТЕ|bypass\w*|censor\w*|blocked|firewall|обход\p{L}*|блокиров\p{L}*|цензур\p{L}*)(?![\p{L}])',
-        caseSensitive: false, unicode: true);
+    final forbidden = RegExp(
+      r'(?<![\p{L}])(?:LTE|ЛТЕ|bypass\w*|censor\w*|blocked|firewall|обход\p{L}*|блокиров\p{L}*|цензур\p{L}*)(?![\p{L}])',
+      caseSensitive: false,
+      unicode: true,
+    );
     for (final strings in [Strings.russian, Strings.english]) {
       expect(strings.login.keys.toSet().length, strings.login.length);
       expect(strings.notices.keys, unorderedEquals(NoticeCode.values));
-      for (final text in [...strings.login.values, ...strings.notices.values, strings.lanDirect, strings.lanDirectNote, strings.loginSystems]) {
+      for (final text in [
+        ...strings.login.values,
+        ...strings.notices.values,
+        strings.lanDirect,
+        strings.lanDirectNote,
+        strings.loginSystems,
+      ]) {
         expect(text, isNotEmpty);
         expect(forbidden.hasMatch(text), isFalse, reason: text);
       }

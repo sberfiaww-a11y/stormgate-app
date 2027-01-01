@@ -1,11 +1,11 @@
 /// Всё, что меняется от сборки к сборке. Адресов и имени бота в коде нет: их передаёт сборка через `--dart-define`.
 library;
 
-/// Новогодний слой: шапка Метели, снег и поздравление. После праздников замените здесь `true` на `false`
-/// или задайте переменную репозитория `SEASON_WINTER=false`.
-const bool seasonWinter = bool.fromEnvironment('SEASON_WINTER', defaultValue: true);
+/// Новогодний слой: шапка Метели, снег и поздравление. Включается для сезонной сборки
+/// или задайте переменную репозитория `SEASON_WINTER=true`.
+const bool seasonWinter = bool.fromEnvironment('SEASON_WINTER', defaultValue: false);
 
-const String appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
+const String appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.1.0');
 
 /// `https://домен` выдачи подписок, без пути. По нему приложение обменивает код на подписку.
 const String apiBase = String.fromEnvironment('API_BASE');

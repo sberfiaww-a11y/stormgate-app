@@ -21,6 +21,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Туннель. Живёт отдельно от экрана: приложение можно закрыть, а соединение продолжит работать, пока видно уведомление.
@@ -34,6 +35,7 @@ class TunnelService : VpnService(), CommandServerHandler {
     private lateinit var stored: SecretFile
     private var core: CommandServer? = null
     private var tunnel: ParcelFileDescriptor? = null
+    private val shuttingDown = AtomicBoolean(false)
 
     /** Безопасный запуск задачи в рабочем потоке: не падает, если служба уже закрывается. */
     private fun runWorker(task: () -> Unit) {
@@ -66,7 +68,10 @@ class TunnelService : VpnService(), CommandServerHandler {
         // Система ждёт уведомление сразу, ещё до того, как станет ясно, есть ли что запускать.
         enterForeground()
         when (intent?.action) {
-            ACTION_STOP -> close(null)
+            ACTION_STOP -> {
+                close(null)
+                return START_NOT_STICKY
+            }
             ACTION_START -> open(Tunnel.plan)
             // Постоянная VPN: систему просили держать туннель всегда.
             SERVICE_INTERFACE -> open(null)
@@ -77,8 +82,10 @@ class TunnelService : VpnService(), CommandServerHandler {
     }
 
     private fun open(given: Plan?) {
+        if (shuttingDown.get()) return
         Tunnel.set(Phase.connecting, given)
         runWorker {
+            if (shuttingDown.get()) return@runWorker
             val plan = given ?: Plan.decode(stored.read())?.onPort(freePort())
             if (plan == null) {
                 close(null)
@@ -92,12 +99,19 @@ class TunnelService : VpnService(), CommandServerHandler {
                 network.start()
                 val server = core ?: CommandServer(this, CorePlatform(this, network)).also { core = it }
                 try {
+                    if (shuttingDown.get()) return@runWorker
                     server.startOrReloadService(plan.config, OverrideOptions())
                 } finally {
                     Core.forgetConfig(this)
                 }
-                setWanted(this, true)
-                Tunnel.set(Phase.on, plan)
+                Tunnel.onMain {
+                    // Stop may have been tapped on the ongoing notification while start was
+                    // completing. Never publish ON or revive the persisted opt-in after Stop.
+                    if (!shuttingDown.get()) {
+                        setWanted(this, true)
+                        Tunnel.set(Phase.on, plan)
+                    }
+                }
             } catch (error: Exception) {
                 Tunnel.log("Ядро: ${error.message}")
                 close("coreFailed")
@@ -107,7 +121,10 @@ class TunnelService : VpnService(), CommandServerHandler {
 
     /** Закрывает туннель и службу. [failure] называет причину, если об этом не просил клиент. */
     private fun close(failure: String?) {
-        if (failure == null) setWanted(this, false)
+        // Respect explicit Stop, revoked consent, and a denied VPN permission
+        // even if the worker is already closing due to another error.
+        if (failure == null || failure == "revoked" || failure == "permission") setWanted(this, false)
+        if (!shuttingDown.compareAndSet(false, true)) return
         Tunnel.set(Phase.stopping)
         runWorker {
             // Адаптер закрывается первым: трафик сразу возвращается в обычную сеть и не ждёт остановки ядра.
@@ -131,6 +148,7 @@ class TunnelService : VpnService(), CommandServerHandler {
     override fun onRevoke() = close("revoked")
 
     override fun onDestroy() {
+        shuttingDown.set(true)
         runCatching { unregisterReceiver(idle) }
         Tunnel.redraw = null
         runWorker {
@@ -138,6 +156,12 @@ class TunnelService : VpnService(), CommandServerHandler {
             runCatching { tunnel?.close() }
             runCatching { core?.close() }
             network.release()
+            Tunnel.onMain {
+                // If Android destroyed this service while its activity is still alive,
+                // do not leave a stale confirmed state in Flutter. A replacement service
+                // owns its own redraw callback and must not be overwritten by late cleanup.
+                if (Tunnel.redraw == null && Tunnel.phase != Phase.off) Tunnel.set(Phase.off, failure = "coreFailed")
+            }
         }
         worker.shutdown()
         super.onDestroy()
@@ -178,13 +202,14 @@ class TunnelService : VpnService(), CommandServerHandler {
     }
 
     private fun redraw() {
-        if (Tunnel.phase == Phase.on || Tunnel.phase == Phase.connecting) {
+        if (Tunnel.phase == Phase.on || Tunnel.phase == Phase.connecting || Tunnel.phase == Phase.stopping) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
         }
     }
 
     private fun notification(): Notification {
         val on = Tunnel.phase == Phase.on
+        val confirmed = on && Tunnel.routeVerified
         val stop = PendingIntent.getService(
             this, 1, Intent(this, TunnelService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
@@ -193,14 +218,18 @@ class TunnelService : VpnService(), CommandServerHandler {
         return builder
             .setSmallIcon(R.drawable.ic_mark)
             .setColor(getColor(R.color.ice))
-            .setContentTitle(if (on) label("on", R.string.on) else label("connecting", R.string.connecting))
+            .setContentTitle(when (Tunnel.phase) {
+                Phase.on -> label("on", R.string.on)
+                Phase.stopping -> label("stopping", R.string.stopping)
+                else -> label("connecting", R.string.connecting)
+            })
             .setContentText(Tunnel.plan?.title.orEmpty())
             .setContentIntent(screen())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShowWhen(on)
-            .setUsesChronometer(on)
-            .setWhen(if (on) Tunnel.since else 0L)
+            .setShowWhen(confirmed)
+            .setUsesChronometer(confirmed)
+            .setWhen(if (confirmed) Tunnel.since else 0L)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(Notification.Action.Builder(null, label("disconnect", R.string.disconnect), stop).build())
