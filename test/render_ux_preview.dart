@@ -20,8 +20,13 @@ import 'package:stormgate/core/settings.dart';
 import 'package:stormgate/core/updates.dart';
 import 'package:stormgate/l10n/strings.dart';
 import 'package:stormgate/platform/engine.dart';
+import 'package:stormgate/state/controller.dart';
 import 'package:stormgate/ui/gate.dart';
+import 'package:stormgate/ui/controls.dart';
+import 'package:stormgate/ui/glyphs.dart';
 import 'package:stormgate/ui/home_screen.dart';
+import 'package:stormgate/ui/startup_screen.dart';
+import 'package:stormgate/ui/profile_screen.dart';
 import 'package:stormgate/ui/overlay.dart';
 
 import 'support.dart';
@@ -72,7 +77,8 @@ class Preview {
     AppSettings settings = const AppSettings(),
   }) async {
     final wide = size.width >= 880;
-    final bench = Bench(system: wide ? CoreSystem.windows : CoreSystem.android, signedIn: signedIn)..now = DateTime.utc(2026, 12, 31, 12, 42, 18);
+    final bench = Bench(system: wide ? CoreSystem.windows : CoreSystem.android, signedIn: signedIn)
+      ..now = DateTime.utc(2026, 12, 31, 12, 42, 18);
     final preview = Preview._(tester, bench, name);
     bench.settings.value = settings.copyWith(language: language);
     bench.server.on('/fixture-token-1', [_subscription(subscription)]);
@@ -157,6 +163,12 @@ class Preview {
       case 'connecting':
         engine.hold = Completer<void>();
         await begin();
+      case 'checking':
+        bench.core.hold = Completer<void>();
+        await begin();
+      case 'unavailable':
+        bench.core.knowsProfile = false;
+        await connect();
       case 'on':
         await connect();
       case 'reconnecting':
@@ -179,6 +191,25 @@ class Preview {
       default:
         throw ArgumentError.value(state);
     }
+  }
+
+  /// Assert user-facing desktop geometry with the actual font, not just absence of overflow.
+  void checkFirstWord(Finder renderedText, String word) {
+    final rich = find.descendant(of: renderedText, matching: find.byType(RichText));
+    final box = tester.renderObject<RenderParagraph>(rich);
+    final lineTops = box
+        .getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: word.length))
+        .map((rect) => rect.top.round())
+        .toSet();
+    expect(lineTops, hasLength(1), reason: 'the first word "$word" must fit without splitting at 320px / 200%');
+  }
+
+  void checkDesktopRail() {
+    final logicalHeight = tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    final status = find.text(Strings.of(bench.controller.language).stateOn);
+    expect(tester.getTopLeft(status).dy, greaterThanOrEqualTo(tester.getBottomLeft(find.byType(GateScene)).dy));
+    expect(tester.getBottomLeft(find.byType(SessionPanel)).dy, lessThanOrEqualTo(logicalHeight + 1));
+    expect(tester.getBottomLeft(find.byType(AccountStrip)).dy, lessThanOrEqualTo(logicalHeight + 1));
   }
 
   Future<void> shot([String suffix = '']) async {
@@ -208,9 +239,69 @@ void main() {
   void scene(String name, Future<void> Function(WidgetTester tester) body) =>
       testWidgets(name, body, skip: _folder == null || !name.contains(_only));
 
+  // Actual cold-start UI: hold local fixture operations, not a fake sleep.
+  for (final (name, day, size, text, language, failure) in [
+    ('startup-night', false, const Size(390, 844), 1.0, 'ru', false),
+    ('startup-day', true, const Size(390, 844), 1.0, 'ru', false),
+    ('startup-wide', false, const Size(1280, 800), 1.0, 'en', false),
+    ('startup-320-200', true, const Size(320, 568), 2.0, 'ru', true),
+  ]) {
+    scene(name, (tester) async {
+      final bench = Bench(system: size.width >= 880 ? CoreSystem.windows : CoreSystem.android, systemLanguage: language);
+      bench.settings.value = AppSettings(language: language);
+      final preview = Preview._(tester, bench, name);
+      tester.view
+        ..devicePixelRatio = 2
+        ..physicalSize = size * 2;
+      tester.platformDispatcher
+        ..platformBrightnessTestValue = day ? Brightness.light : Brightness.dark
+        ..textScaleFactorTestValue = text
+        ..accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      final device = bench.engine.holdDevice = Completer<void>();
+      final account = bench.vault.holdRead = Completer<void>();
+      final restore = bench.engine.holdAttach = Completer<void>();
+      bench.engine.failInitialLink = failure;
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: preview._paper,
+          child: StormGateApp(controller: bench.controller),
+        ),
+      );
+      await preview.run(() async => unawaited(bench.controller.boot()));
+      expect(find.text(StartupScreen.label(BootStage.device, language)), findsOneWidget);
+      await preview.shot('-device');
+      await preview.run(() async => device.complete());
+      expect(find.text(StartupScreen.label(BootStage.account, language)), findsOneWidget);
+      await preview.shot('-account');
+      await preview.run(() async => account.complete());
+      expect(find.text(StartupScreen.label(BootStage.restore, language)), findsOneWidget);
+      await preview.shot('-restore');
+      await preview.run(() async => restore.complete());
+      if (failure) {
+        expect(find.text('Повторить'), findsOneWidget);
+        expect(
+          tester.getBottomRight(find.text('Повторить')).dy,
+          lessThanOrEqualTo(size.height),
+          reason: 'retry remains on the first error viewport at 200 percent',
+        );
+        await preview.shot('-failed');
+        bench.engine.failInitialLink = false;
+        await tester.ensureVisible(find.text('Повторить'));
+        await tester.tap(find.text('Повторить'));
+        await preview.settle();
+      }
+      expect(find.byType(StartupScreen), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      await preview.shot('-ready');
+      await preview.close();
+    });
+  }
+
   for (final day in [false, true]) {
     final look = day ? 'day' : 'night';
-    for (final state in ['off', 'connecting', 'on', 'reconnecting', 'stopping', 'problem', 'silent']) {
+    for (final state in ['off', 'connecting', 'checking', 'unavailable', 'on', 'reconnecting', 'stopping', 'problem', 'silent']) {
       scene('phone-$look-$state', (tester) async {
         final preview = await Preview.open(
           tester,
@@ -223,7 +314,7 @@ void main() {
         await preview.close();
       });
     }
-    for (final state in ['off', 'on', 'problem']) {
+    for (final state in ['off', 'checking', 'on', 'problem']) {
       scene('small-$look-$state', (tester) async {
         final preview = await Preview.open(tester, 'small-$look-$state', size: small, day: day);
         await preview.reach(state);
@@ -239,6 +330,7 @@ void main() {
           settings: const AppSettings(selected: '🇫🇮 Финляндия · Основной ∞'),
         );
         await preview.reach(state);
+        if (state == 'on') preview.checkDesktopRail();
         await preview.shot();
         await preview.close();
       });
@@ -264,11 +356,12 @@ void main() {
       await tester.tap(find.byType(LocationCard));
       await preview.settle();
       await preview.shot('-closed');
-      await tester.tap(find.text(LocationGroup.finland.title.replaceAll(RegExp('[ ⚡\uFE0F]'), '')).first, warnIfMissed: false);
-      await tester.tap(find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.label?.startsWith('Финляндия') == true).first);
-      await preview.settle();
-      await tester.tap(find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.label?.startsWith('Швеция') == true).first);
-      await preview.settle();
+      for (final group in [LocationGroup.finland, LocationGroup.sweden]) {
+        final row = find.byKey(ValueKey('group-${group.name}'));
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await preview.settle();
+      }
       await preview.shot('-open');
       await tester.tap(find.text(Strings.russian.favorites));
       await preview.settle();
@@ -332,6 +425,56 @@ void main() {
     });
   }
 
+  scene('profile-actions-theme', (tester) async {
+    final preview = await Preview.open(tester, 'profile-actions-theme', size: window, day: true);
+    final strings = Strings.russian;
+    await tester.tap(find.bySemanticsLabel(strings.profile));
+    await preview.settle();
+    expect(find.text(strings.manageDevices), findsOneWidget);
+    await preview.shot('-system-light');
+    await tester.tap(find.text(strings.appearanceNight));
+    await preview.settle();
+    expect(preview.bench.settings.value.appearance, AppearanceMode.night);
+    expect(MediaQuery.platformBrightnessOf(tester.element(find.byType(ProfileScreen))), Brightness.dark);
+    await preview.shot('-app-dark');
+    final diagnostic = find.text(strings.diagnosticTitle);
+    await tester.ensureVisible(diagnostic);
+    await tester.tap(diagnostic);
+    await preview.settle();
+    expect(find.text(strings.copyReport), findsOneWidget);
+    await preview.shot('-diagnostic');
+    await preview.close();
+  });
+
+  scene('large-locations-320', (tester) async {
+    final preview = await Preview.open(tester, 'large-locations-320', size: const Size(320, 568), type: 2);
+    await tester.ensureVisible(find.byType(LocationCard));
+    await tester.tap(find.byType(LocationCard));
+    await preview.settle();
+    final autoName = Strings.russian.routeName(preview.route(LocationGroup.auto));
+    preview.checkFirstWord(find.text(autoName), autoName.split(' ').first);
+    await preview.shot('-entry');
+    final finland = find.byKey(const ValueKey('group-finland'));
+    final list = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(finland, 150, scrollable: list);
+    await Scrollable.ensureVisible(tester.element(finland), alignment: 0.25);
+    await preview.settle();
+    final header = find.descendant(of: finland, matching: find.byType(BoltText));
+    final paragraph = find.descendant(of: header, matching: find.byType(RichText));
+    expect(tester.renderObject<RenderParagraph>(paragraph).didExceedMaxLines, isFalse);
+    // Activate the visible header, not a large row's geometric centre behind the pinned title.
+    await tester.tap(header.hitTestable());
+    await preview.settle();
+    expect(tester.widget<Pressable>(finland).expanded, isTrue);
+    final first = find.text(preview.route(LocationGroup.finland).title);
+    expect(first, findsOneWidget);
+    preview.checkFirstWord(first, 'Финляндия');
+    await Scrollable.ensureVisible(tester.element(first), alignment: 0.65);
+    await preview.settle();
+    await preview.shot('-group');
+    await preview.close();
+  });
+
   scene('phone-notch', (tester) async {
     final preview = await Preview.open(tester, 'phone-notch', size: const Size(412, 915), safe: const EdgeInsets.only(top: 38, bottom: 24));
     preview.bench.controller.update = UpdateInfo(version: '1.1.0', url: Uri.parse('https://example.com/app'), notes: const {});
@@ -364,6 +507,7 @@ void main() {
     scene('wide-${width.round()}', (tester) async {
       final preview = await Preview.open(tester, 'wide-${width.round()}', size: Size(width, width > 1500 ? 1040 : 640));
       await preview.reach('on');
+      preview.checkDesktopRail();
       await preview.shot('-on');
       await preview.close();
     });
@@ -387,7 +531,12 @@ void main() {
       }
 
       await film('1start', 6, 400);
+      final probe = preview.bench.core.hold = Completer<void>();
       hold.complete();
+      await tester.runAsync(Bench.calm);
+      await tester.pump();
+      await film('1verify', 5, 200);
+      probe.complete();
       await tester.runAsync(Bench.calm);
       await tester.pump();
       await film('2open', 7, 150);

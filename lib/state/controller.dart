@@ -25,6 +25,12 @@ class DiagnosticSnapshot {
   final String text;
 }
 
+/// The OS owns [LinkState]. Only a successful through-route probe can verify the selected route.
+enum RoutePhase { none, checking, verified, silent, unavailable }
+
+/// Cold start is local work, not a timer or a network connection.
+enum BootStage { device, account, restore, ready, failed }
+
 enum PingState { unknown, measuring, reached, silent }
 
 class Ping {
@@ -127,19 +133,36 @@ class AppController extends ChangeNotifier {
   /// Номер попытки соединения. Ответ, который пришёл после отмены, узнаётся по устаревшему номеру.
   int _run = 0;
   int _probeEpoch = 0;
+  int _attachmentEpoch = 0;
+  RoutePhase _routePhase = RoutePhase.none;
+  String? _routeTag;
+  Future<bool>? _readiness;
+  Future<bool> _selectorTail = Future.value(false);
 
   /// Обновление, которое уже идёт, и вход, для которого оно началось.
   (Session, Future<bool>)? _asking;
 
   bool booted = false;
+  BootStage bootStage = BootStage.device;
+  Future<void>? _opening;
+  Future<void>? _stopping;
+  Future<void>? _leaving;
+  bool _quitting = false;
   bool refreshing = false;
   bool measuring = false;
   LinkState link = LinkState.off;
   DateTime? since;
   TunnelMode? activeMode;
 
-  /// Туннель включён, но выбранный маршрут не отвечает.
-  bool routeSilent = false;
+  /// Independent of the last catalogue ping, which may have been measured without a tunnel.
+  RoutePhase get routePhase {
+    if (link != LinkState.on) return RoutePhase.none;
+    if (_routeTag != selected?.tag) return RoutePhase.checking;
+    return _routePhase;
+  }
+
+  bool get routeVerified => routePhase == RoutePhase.verified;
+  bool get routeSilent => routePhase == RoutePhase.silent;
   bool reconnecting = false;
   NoticeCode? linkProblem;
   UpdateInfo? update;
@@ -185,38 +208,102 @@ class AppController extends ChangeNotifier {
   }
 
   // ---------------- запуск ----------------
-  Future<void> boot() async {
-    final device = _device = await engine.device();
-    final store = _store = _settingsStore(device.dataDir);
-    _settings = await store.load();
-    _session = Session.decode(await vault.read(_sessionKey));
-    if (_session != null) _restoreProfiles(await vault.read(_profilesKey));
-    _subscriptionsToEngine
-      ..add(engine.events.listen(_heard))
-      ..add(engine.links.listen(openLink))
-      ..add(engine.messages.listen(journal.add))
-      ..add(engine.commands.listen((command) => unawaited(command == EngineCommand.quit ? quit() : toggle())));
-    final running = _session == null ? null : await engine.attach();
-    if (running != null) {
-      _control = running.control;
-      _heard(running.event);
-    }
-    booted = true;
-    _changed();
-    unawaited(_describe());
-    final first = await engine.initialLink();
-    if (first != null) openLink(first);
-    unawaited(_settleIn());
+  Future<void> boot() {
+    if (_gone || _quitting || booted) return Future.value();
+    return _opening ??= _boot();
   }
 
-  /// Сначала соединение по сохранённым профилям, затем обновление: в сложной сети оно пройдёт уже через туннель.
-  Future<void> _settleIn() async {
-    if (signedIn) {
-      if (_settings.autoConnect && link == LinkState.off && _profiles != null && hasAccess) await connect();
-      await refresh(quiet: true);
-      if (_settings.autoConnect && link == LinkState.off && _profiles != null && hasAccess) await connect();
+  void _startup(BootStage stage) {
+    if (_gone || _quitting) return;
+    bootStage = stage;
+    _changed();
+  }
+
+  Future<void> _boot() async {
+    // Bound a non-responsive local platform call, but never delay a successful start.
+    const localLimit = Duration(seconds: 15);
+    try {
+      _startup(BootStage.device);
+      final device = await engine.device().timeout(localLimit);
+      if (_gone || _quitting) return;
+      _device = device;
+      final store = _store = _settingsStore(device.dataDir);
+      _startup(BootStage.account);
+      _settings = await store.load().timeout(localLimit);
+      if (_gone || _quitting) return;
+      _session = Session.decode(await vault.read(_sessionKey).timeout(localLimit));
+      if (_gone || _quitting) return;
+      _profiles = null;
+      if (_session != null) _restoreProfiles(await vault.read(_profilesKey).timeout(localLimit));
+      if (_gone || _quitting) return;
+      _startup(BootStage.restore);
+      // Retrying initialization must not install duplicate engine listeners.
+      if (_subscriptionsToEngine.isEmpty) {
+        _subscriptionsToEngine
+          ..add(engine.events.listen(_heard))
+          ..add(engine.links.listen(openLink))
+          ..add(engine.messages.listen(journal.add))
+          ..add(
+            engine.commands.listen((command) {
+              switch (command) {
+                case EngineCommand.shown:
+                  setVisible(true);
+                case EngineCommand.hidden:
+                  setVisible(false);
+                case EngineCommand.quit:
+                  unawaited(quit());
+                case EngineCommand.toggle:
+                  if (booted && !_quitting) unawaited(toggle());
+              }
+            }),
+          );
+      }
+      final running = _session == null ? null : await engine.attach().timeout(localLimit);
+      if (_gone || _quitting) return;
+      if (running != null) {
+        _control = running.control;
+        _heard(running.event);
+      }
+      final first = await engine.initialLink().timeout(localLimit);
+      if (_gone || _quitting) return;
+      if (first != null) openLink(first);
+      booted = true;
+      _startup(BootStage.ready);
+      unawaited(_describe());
+      // No internet work is on the cold-start critical path.
+      unawaited(_settleIn());
+    } on Exception {
+      if (!_gone && !_quitting) {
+        booted = false;
+        _startup(BootStage.failed);
+        unawaited(_describe());
+      }
+    } finally {
+      _opening = null;
     }
-    await checkUpdate(quiet: true);
+  }
+
+  /// Restore and refresh in the background. A user's explicit Stop/Quit wins over
+  /// an earlier automatic connection request while the subscription refreshes.
+  Future<void> _settleIn() async {
+    final run = _run;
+    if (signedIn && !_quitting) {
+      final automatic = _settings.autoConnect && link == LinkState.off && _profiles != null && hasAccess;
+      if (automatic) await connect();
+      if (_gone || _quitting) return;
+      await refresh(quiet: true);
+      if (!_gone &&
+          !_quitting &&
+          !automatic &&
+          run == _run &&
+          _settings.autoConnect &&
+          link == LinkState.off &&
+          _profiles != null &&
+          hasAccess) {
+        await connect();
+      }
+    }
+    if (!_gone && !_quitting) await checkUpdate(quiet: true);
   }
 
   void _restoreProfiles(String? packed) {
@@ -233,13 +320,11 @@ class AppController extends ChangeNotifier {
   void setVisible(bool visible) {
     if (_visible == visible) return;
     _visible = visible;
-    final core = _core;
     if (!visible) {
       unawaited(_speed?.cancel());
       _speed = null;
-    } else if (core != null && link == LinkState.on) {
-      _followSpeed(core);
-      unawaited(_checkRoute(core));
+    } else if (link == LinkState.on) {
+      unawaited(recheckRoute());
     }
   }
 
@@ -390,20 +475,31 @@ class AppController extends ChangeNotifier {
       await _keep(_sessionKey, updated.encode());
     }
     if (profiles != null) {
+      final previousGroup = _profiles?.mainTag, previousChoice = selected?.tag;
       _profiles = profiles;
+      if (link == LinkState.on && (previousGroup != profiles.mainTag || previousChoice != selected?.tag)) {
+        final core = _core;
+        unawaited(core == null ? _useControl(refresh: true) : _synchronize(core, restartOnMissing: true));
+      }
       await _keep(_profilesKey, packBody(reply.body));
     }
   }
 
   // ---------------- соединение ----------------
-  Future<void> toggle() => link == LinkState.off ? connect() : disconnect();
+  Future<void> toggle() async {
+    if (!booted || _quitting || link == LinkState.stopping) return;
+    if (link == LinkState.off) {
+      await connect();
+    } else {
+      await disconnect();
+    }
+  }
 
   Future<void> connect() async {
-    if (link != LinkState.off || !signedIn) return;
+    if (!booted || _quitting || link != LinkState.off || !signedIn) return;
     final run = ++_run;
     linkProblem = null;
     link = LinkState.connecting;
-    routeSilent = false;
     _changed();
     unawaited(_describe());
     if (_profiles == null || !hasAccess) {
@@ -481,12 +577,17 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect() async {
-    if (link == LinkState.off) return;
+  Future<void> disconnect() {
+    if (link == LinkState.off) return Future.value();
+    return _stopping ??= _disconnect().whenComplete(() => _stopping = null);
+  }
+
+  Future<void> _disconnect() async {
     _run++;
     link = LinkState.stopping;
     reconnecting = false;
     _changed();
+    unawaited(_describe());
     await engine.stop();
     // Служба сообщит об остановке событием. Если соединение не успело начаться, события не будет.
     await Future<void>.delayed(Duration.zero);
@@ -507,7 +608,9 @@ class AppController extends ChangeNotifier {
         unawaited(_describe());
       case LinkState.stopping:
         link = LinkState.stopping;
+        _dropCore();
         _changed();
+        unawaited(_describe());
       case LinkState.off:
         final failure = event.failure;
         // Подтверждение остановки прежнего соединения не должно отменить новое.
@@ -520,10 +623,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _opened(EngineEvent event) async {
     if (_gone || !signedIn || link == LinkState.stopping || (link == LinkState.off && _control == null)) return;
-    final attempt = _run;
-    final control = _control ?? (await engine.attach())?.control;
-    if (_gone || !signedIn || attempt != _run || link == LinkState.stopping || control == null) return;
-    _control = control;
+    final reacquire = _control == null || (reconnecting && _device?.system == CoreSystem.android);
     _patience?.cancel();
     _dropCore();
     link = LinkState.on;
@@ -531,58 +631,163 @@ class AppController extends ChangeNotifier {
     linkProblem = null;
     since = event.since ?? _clock();
     activeMode ??= engine.modes.first;
-    journal.add('Соединение установлено');
-    _changed();
-    unawaited(_describe());
-    final core = _core = _coreFor(control);
-    if (!await core.ready() || !identical(core, _core)) return;
-    if (_visible) _followSpeed(core);
-    // Пока ядро запускалось, клиент мог выбрать другую локацию.
-    final profile = selected, group = _profiles?.mainTag;
-    if (profile != null && group != null) await core.select(group, profile.tag);
-    await _checkRoute(core);
+    await _useControl(refresh: reacquire);
+  }
+
+  /// Android may restore a service on a different local port while Flutter was away.
+  /// Looking up that existing handle never starts another tunnel. Windows retains the
+  /// same helper channel across its native retry and has no attach endpoint.
+  Future<void> _useControl({bool refresh = false}) async {
+    var control = _control;
+    if (refresh || control == null) {
+      if (_core != null) _dropCore();
+      final ticket = ++_attachmentEpoch;
+      _phase(RoutePhase.checking, selected?.tag);
+      RunningTunnel? snapshot;
+      try {
+        snapshot = await engine.attach();
+      } on Exception {
+        // The service may still be publishing its handle; the stop/retry controls stay available.
+      }
+      if (_gone || !signedIn || ticket != _attachmentEpoch || link != LinkState.on) return;
+      if (snapshot != null && snapshot.event.state != LinkState.on) {
+        _phase(RoutePhase.unavailable, selected?.tag);
+        return;
+      }
+      if (snapshot != null) {
+        control = _control = snapshot.control;
+        since = snapshot.event.since ?? since;
+      }
+    }
+    if (control == null) {
+      _phase(RoutePhase.unavailable, selected?.tag);
+      return;
+    }
+    final core = _core ??= _coreFor(control);
+    await _synchronize(core);
   }
 
   void _followSpeed(CoreControl core) {
-    unawaited(_speed?.cancel());
-    _speed = core.traffic().listen((value) => traffic.value = value, onDone: () => traffic.value = Traffic.none);
+    if (!_visible || _speed != null) return;
+    _speed = core.traffic().listen(
+      (value) {
+        if (!_gone && _visible && identical(_core, core)) traffic.value = value;
+      },
+      onError: (Object error) {
+        if (!_gone && identical(_core, core)) traffic.value = Traffic.none;
+      },
+      onDone: () {
+        if (!_gone && identical(_core, core)) {
+          _speed = null;
+          traffic.value = Traffic.none;
+        }
+      },
+    );
   }
 
-  /// Включённый туннель ещё не означает работающий маршрут: спрашиваем проверочный адрес через выбранный профиль.
-  Future<void> _checkRoute(CoreControl core) async {
+  /// Recheck the active session locally. A negative readiness result is not a negative route probe.
+  Future<void> recheckRoute() async {
+    if (link != LinkState.on) return;
+    final reacquire = _core == null || (routePhase == RoutePhase.unavailable && _device?.system == CoreSystem.android);
+    await _useControl(refresh: reacquire);
+  }
+
+  void _phase(RoutePhase phase, String? tag) {
+    _routeTag = tag;
+    _routePhase = phase;
+    _changed();
+    unawaited(_describe());
+  }
+
+  bool _current(int epoch, CoreControl core, String? tag) =>
+      !_gone && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && selected?.tag == tag;
+
+  Future<bool> _ready(CoreControl core) async {
+    try {
+      return await core.ready();
+    } on Exception {
+      return false;
+    }
+  }
+
+  /// Serialize selector writes, not route probes. Even if an old native write takes longer,
+  /// the latest selected route is applied last. Discard its predecessor's late probe entirely.
+  Future<void> _synchronize(CoreControl core, {bool restartOnMissing = false}) async {
     final epoch = ++_probeEpoch;
-    final profile = selected;
-    if (profile == null) return;
-    bool current() => !_gone && epoch == _probeEpoch && identical(core, _core) && link == LinkState.on && profile.tag == selected?.tag;
+    final tag = selected?.tag, group = _profiles?.mainTag;
+    _phase(RoutePhase.checking, tag);
+    final ready = _readiness ??= _ready(core);
+    final available = await ready;
+    if (!_current(epoch, core, tag)) return;
+    if (!available || tag == null || group == null) {
+      if (!available) _readiness = null;
+      _phase(RoutePhase.unavailable, tag);
+      return;
+    }
+    _followSpeed(core);
+    final write = _selectorTail.then((_) async {
+      if (!_current(epoch, core, tag)) return false;
+      try {
+        return await core.select(group, tag);
+      } on Exception {
+        return false;
+      }
+    });
+    _selectorTail = write;
+    final applied = await write;
+    if (!_current(epoch, core, tag)) return;
+    if (!applied) {
+      if (restartOnMissing) {
+        // The refreshed subscription may contain a profile that isn't in the running core.
+        final stopRun = _run + 1;
+        await disconnect();
+        if (_gone || _run != stopRun || !signedIn || selected?.tag != tag || link != LinkState.off) return;
+        reconnecting = true;
+        await connect();
+      } else {
+        _phase(RoutePhase.unavailable, tag);
+      }
+      return;
+    }
+    await _probeRoute(core, tag, epoch);
+  }
+
+  Future<void> _probeRoute(CoreControl core, String tag, int epoch) async {
     for (var attempt = 0; attempt < 3; attempt++) {
-      final delay = await core.delay(profile.tag);
-      if (!current()) return;
-      if (delay != null) {
-        pings.value = {...pings.value, profile.tag: Ping(PingState.reached, delay)};
-        _setSilent(false);
-        if (_settings.lastConnected != profile.tag) {
-          _settings = _settings.copyWith(lastConnected: profile.tag);
+      int? delay;
+      try {
+        delay = await core.delay(tag);
+      } on Exception {
+        // A failed measurement is never a positive acknowledgement.
+      }
+      if (!_current(epoch, core, tag)) return;
+      if (delay != null && delay > 0) {
+        pings.value = {...pings.value, tag: Ping(PingState.reached, delay)};
+        journal.add('Соединение установлено');
+        _phase(RoutePhase.verified, tag);
+        if (_settings.lastConnected != tag) {
+          _settings = _settings.copyWith(lastConnected: tag);
           await _store?.save(_settings);
         }
-        _changed();
         return;
       }
-      await Future<void>.delayed(settle);
-      if (!current()) return;
+      if (attempt < 2) {
+        await Future<void>.delayed(settle);
+        if (!_current(epoch, core, tag)) return;
+      }
     }
-    pings.value = {...pings.value, profile.tag: Ping.silent};
-    _setSilent(true);
-  }
-
-  void _setSilent(bool silent) {
-    if (routeSilent == silent) return;
-    routeSilent = silent;
-    if (silent) journal.add('Маршрут не отвечает');
-    _changed();
+    pings.value = {...pings.value, tag: Ping.silent};
+    journal.add('Маршрут не отвечает');
+    _phase(RoutePhase.silent, tag);
   }
 
   void _dropCore() {
+    _attachmentEpoch++;
     _probeEpoch++;
+    _routePhase = RoutePhase.none;
+    _routeTag = null;
+    _readiness = null;
+    _selectorTail = Future.value(false);
     unawaited(_speed?.cancel());
     _speed = null;
     _core?.close();
@@ -598,7 +803,6 @@ class AppController extends ChangeNotifier {
     reconnecting = false;
     since = null;
     activeMode = null;
-    routeSilent = false;
     _changed();
     unawaited(_describe());
   }
@@ -637,7 +841,8 @@ class AppController extends ChangeNotifier {
 
   ServerProfile? get alternative {
     final current = selected;
-    if (current == null || current.group == LocationGroup.auto || (!routeSilent && pingOf(current).state != PingState.silent)) return null;
+    if (current == null || current.group == LocationGroup.auto) return null;
+    if (link == LinkState.on ? !routeSilent : pingOf(current).state != PingState.silent) return null;
     final options = (_profiles?.of(current.group) ?? []).where((p) => p.tag != current.tag && pingOf(p).state == PingState.reached).toList()
       ..sort((a, b) => pingOf(a).milliseconds.compareTo(pingOf(b).milliseconds));
     return options.isEmpty ? null : options.first;
@@ -646,25 +851,16 @@ class AppController extends ChangeNotifier {
   Future<void> select(ServerProfile profile) async {
     final group = _profiles?.mainTag;
     if (group == null || _profiles?.find(profile.tag) == null || profile.tag == selected?.tag) return;
-    _probeEpoch++;
+    ++_probeEpoch; // Invalidate even A → B → A before any asynchronous store activity.
     _settings = _settings.copyWith(selected: profile.tag, recent: [profile.tag, ..._settings.recent.where((tag) => tag != profile.tag)]);
-    routeSilent = false;
-    _changed();
-    await _store?.save(_settings);
-    unawaited(_describe());
     final core = _core;
-    if (link != LinkState.on || core == null) return;
-    final switched = await core.select(group, profile.tag);
-    if (!identical(core, _core) || link != LinkState.on || selected?.tag != profile.tag) return;
-    if (switched) {
-      unawaited(_checkRoute(core));
+    if (link == LinkState.on) {
+      unawaited(core == null ? _useControl(refresh: true) : _synchronize(core, restartOnMissing: true));
     } else {
-      // Профиль появился после обновления подписки, а ядро работает с прежним набором.
-      await disconnect();
-      if (!signedIn || selected?.tag != profile.tag) return;
-      reconnecting = true;
-      await connect();
+      _changed();
+      unawaited(_describe());
     }
+    await _store?.save(_settings);
   }
 
   /// Без туннеля измеряется путь до узла, с туннелем полный путь через профиль.
@@ -676,8 +872,9 @@ class AppController extends ChangeNotifier {
     _changed();
     CoreControl? through() => link == LinkState.on ? _core : null;
     final core = through();
+    final routeEpoch = _probeEpoch, run = _run, routeTag = selected?.tag;
     // Подписка обновилась или соединение включили либо выключили: начатый замер уже ни о чём не говорит.
-    bool stale() => _gone || !identical(profiles, _profiles) || !identical(core, through());
+    bool stale() => _gone || run != _run || !identical(profiles, _profiles) || !identical(core, through());
     final queue = [...profiles.profiles];
     Future<void> worker() async {
       while (queue.isNotEmpty && !stale()) {
@@ -695,7 +892,16 @@ class AppController extends ChangeNotifier {
       measuring = false;
       _changed();
     }
-    if (stale() && !_gone) await measure();
+    if (stale()) {
+      if (!_gone) await measure();
+    } else if (core != null && routeTag != null && _current(routeEpoch, core, routeTag)) {
+      // Catalogue results are not themselves a selector acknowledgement. If the session's
+      // last evidence no longer agrees with the new full-path sample, recheck that route.
+      final sample = pings.value[routeTag]?.state;
+      if ((routeVerified && sample == PingState.silent) || (routeSilent && sample == PingState.reached)) {
+        unawaited(recheckRoute());
+      }
+    }
   }
 
   /// Лучший из адресов профиля. Первая попытка включает поиск имени, поэтому считаем по двум.
@@ -715,7 +921,7 @@ class AppController extends ChangeNotifier {
   // ---------------- настройки ----------------
   Future<void> configure(AppSettings settings) async {
     final restart = settings.lanDirect != _settings.lanDirect || settings.mode != _settings.mode;
-    final spoken = settings.language != _settings.language;
+    final spoken = settings.language != _settings.language || settings.appearance != _settings.appearance;
     _settings = settings;
     _changed();
     await _store?.save(settings);
@@ -728,7 +934,26 @@ class AppController extends ChangeNotifier {
 
   Future<void> _describe() async {
     final labels = systemLabels?.call(language) ?? const {};
-    await engine.describe(title: selected?.title ?? '', labels: {...labels, 'state': link.name});
+    final phase = routePhase;
+    final pending = switch (phase) {
+      RoutePhase.checking => labels['checking'] ?? (russian ? 'Проверяем маршрут' : 'Checking route'),
+      RoutePhase.unavailable => labels['unavailable'] ?? (russian ? 'Маршрут не проверен' : 'Route not verified'),
+      RoutePhase.silent => labels['silent'] ?? (russian ? 'Маршрут не отвечает' : 'Route not responding'),
+      _ => null,
+    };
+    await engine.describe(
+      title: selected?.title ?? '',
+      labels: {
+        ...labels,
+        'on': ?pending,
+        'state': link.name, // Native on must still allow disconnect while the route is pending.
+        'ready': '${booted && !_quitting}',
+        'signedIn': '$signedIn',
+        'appearance': _settings.appearance.name,
+        'route': phase.name,
+        'sessionStart': since?.millisecondsSinceEpoch.toString() ?? '',
+      },
+    );
   }
 
   Future<void> checkUpdate({bool quiet = false}) async {
@@ -761,11 +986,13 @@ class AppController extends ChangeNotifier {
       'state': link.name,
       'mode': activeMode?.name ?? '-',
       'lan_direct': '${_settings.lanDirect}',
-      'route': routeSilent
-          ? 'unreachable'
-          : link != LinkState.on
-          ? 'not_checked'
-          : (selected == null ? 'unknown' : pingOf(selected!).state.name),
+      'route': switch (routePhase) {
+        RoutePhase.none => 'not_checked',
+        RoutePhase.checking => 'checking',
+        RoutePhase.verified => 'reached',
+        RoutePhase.silent => 'unreachable',
+        RoutePhase.unavailable => 'unverified',
+      },
       'last_error': linkProblem?.name ?? 'none',
       'profiles': '${_profiles?.profiles.length ?? 0}',
     }.entries.map((e) => '${e.key}: ${e.value}').join('\n');
@@ -776,9 +1003,22 @@ class AppController extends ChangeNotifier {
     if (url.isNotEmpty) await engine.open(url);
   }
 
-  Future<void> quit() async {
-    await disconnect();
-    await engine.quit();
+  Future<void> quit() {
+    if (_leaving != null) return _leaving!;
+    _quitting = true;
+    _run++; // Also invalidate a launch waiting for local permissions.
+    unawaited(_describe());
+    return _leaving = _quit();
+  }
+
+  Future<void> _quit() async {
+    try {
+      await disconnect();
+    } finally {
+      // A Windows helper cleans up on channel loss as a last resort; native exit
+      // happens only after the stop request has finished or failed.
+      await engine.quit();
+    }
   }
 
   @override

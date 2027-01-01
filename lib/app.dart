@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'core/settings.dart';
 import 'l10n/strings.dart';
 import 'state/controller.dart';
 import 'ui/backdrop.dart';
-import 'ui/controls.dart';
 import 'ui/home_screen.dart';
 import 'ui/login_screen.dart';
-import 'ui/metel.dart';
+import 'ui/startup_screen.dart';
 import 'ui/overlay.dart';
 import 'ui/theme.dart';
 
@@ -34,10 +34,7 @@ class _StormGateAppState extends State<StormGateApp> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(
-      onShow: () => widget.controller.setVisible(true),
-      onHide: () => widget.controller.setVisible(false),
-    );
+    _lifecycle = AppLifecycleListener(onShow: () => widget.controller.setVisible(true), onHide: () => widget.controller.setVisible(false));
   }
 
   @override
@@ -48,36 +45,52 @@ class _StormGateAppState extends State<StormGateApp> {
 
   @override
   Widget build(BuildContext context) => WidgetsApp(
-        title: 'StormGate',
-        color: Ice.night.onSurface(context),
-        debugShowCheckedModeBanner: false,
-        navigatorKey: _navigator,
-        textStyle: Font.base.onSurface(context),
-        pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) => GlideRoute<T>(builder: builder, settings: settings),
-        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
-          value: SystemUiOverlayStyle(
-            statusBarColor: const Color(0x00000000),
-            statusBarIconBrightness: lightAppearance(context) ? Brightness.dark : Brightness.light,
-            statusBarBrightness: lightAppearance(context) ? Brightness.light : Brightness.dark,
-            systemNavigationBarColor: const Color(0x00000000),
-            systemNavigationBarIconBrightness: lightAppearance(context) ? Brightness.dark : Brightness.light,
-            systemNavigationBarContrastEnforced: false,
-          ),
-          child: Backdrop(
-            child: ListenableBuilder(
-              listenable: widget.controller,
-              builder: (context, inner) => Notices(
-                controller: widget.controller,
-                strings: Strings.of(widget.controller.language),
-                told: _told,
-                child: inner!,
+    title: 'StormGate',
+    color: Ice.night.onSurface(context),
+    debugShowCheckedModeBanner: false,
+    navigatorKey: _navigator,
+    textStyle: Font.base.onSurface(context),
+    pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) => GlideRoute<T>(builder: builder, settings: settings),
+    builder: (context, child) => ListenableBuilder(
+      listenable: widget.controller,
+      child: child,
+      builder: (context, inner) {
+        final media = MediaQuery.of(context);
+        final brightness = switch (widget.controller.settings.appearance) {
+          AppearanceMode.system => media.platformBrightness,
+          AppearanceMode.day => Brightness.light,
+          AppearanceMode.night => Brightness.dark,
+        };
+        return MediaQuery(
+          data: media.copyWith(platformBrightness: brightness),
+          child: Builder(
+            builder: (context) => DefaultTextStyle(
+              style: Font.base.onSurface(context),
+              child: AnnotatedRegion<SystemUiOverlayStyle>(
+                value: SystemUiOverlayStyle(
+                  statusBarColor: const Color(0x00000000),
+                  statusBarIconBrightness: brightness == Brightness.light ? Brightness.dark : Brightness.light,
+                  statusBarBrightness: brightness,
+                  systemNavigationBarColor: const Color(0x00000000),
+                  systemNavigationBarIconBrightness: brightness == Brightness.light ? Brightness.dark : Brightness.light,
+                  systemNavigationBarContrastEnforced: false,
+                ),
+                child: Backdrop(
+                  child: Notices(
+                    controller: widget.controller,
+                    strings: Strings.of(widget.controller.language),
+                    told: _told,
+                    child: inner!,
+                  ),
+                ),
               ),
-              child: child,
             ),
           ),
-        ),
-        home: Entrance(controller: widget.controller),
-      );
+        );
+      },
+    ),
+    home: Entrance(controller: widget.controller),
+  );
 }
 
 /// Первый экран зависит от входа: код или подключение. Принятый код сначала раскрывает ворота, потом ведёт на главную.
@@ -92,6 +105,8 @@ class Entrance extends StatefulWidget {
 
 class _EntranceState extends State<Entrance> {
   bool _asking = false;
+  late bool _hasBooted = widget.controller.booted;
+  bool _firstReadyFrame = false;
 
   /// Клиент уже за воротами. Пока идёт приветствие, вход выполнен, но экран ещё прежний.
   late bool _inside = widget.controller.signedIn;
@@ -112,7 +127,15 @@ class _EntranceState extends State<Entrance> {
 
   void _notice() {
     final controller = widget.controller;
-    _pass(controller);
+    if (!controller.booted) return;
+    if (!_hasBooted) {
+      // Cached credentials restore directly, never play a fictitious post-login passage.
+      _hasBooted = true;
+      _inside = controller.signedIn;
+      _firstReadyFrame = true;
+    } else {
+      _pass(controller);
+    }
     // Вход пропал, пока открыт другой экран: возвращаемся к коду.
     if (controller.booted && !controller.signedIn) Navigator.of(context).popUntil((route) => route.isFirst);
     if (controller.replacementCode != null && !_asking) unawaited(_replace());
@@ -153,12 +176,14 @@ class _EntranceState extends State<Entrance> {
     listenable: widget.controller,
     builder: (context, _) {
       final controller = widget.controller;
+      final fromStartup = _firstReadyFrame;
+      _firstReadyFrame = false;
       return AnimatedSwitcher(
-        duration: Motion.of(context, Motion.calm),
+        duration: fromStartup ? Duration.zero : Motion.of(context, Motion.calm),
         switchInCurve: Motion.ease,
         switchOutCurve: Curves.easeIn,
         child: !controller.booted
-            ? const Center(key: ValueKey('boot'), child: MetelBadge(size: 96))
+            ? StartupScreen(key: const ValueKey('boot'), controller: controller)
             : controller.signedIn && _inside
             ? HomeScreen(key: const ValueKey('home'), controller: controller)
             : LoginScreen(
@@ -170,37 +195,4 @@ class _EntranceState extends State<Entrance> {
       );
     },
   );
-}
-
-/// Приложение не смогло открыться: система не ответила. Пустой экран хуже понятного сообщения.
-class BrokenStart extends StatelessWidget {
-  const BrokenStart({super.key, required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) => WidgetsApp(
-        color: Ice.night.onSurface(context),
-        textStyle: Font.base.onSurface(context),
-        debugShowCheckedModeBanner: false,
-        builder: (context, _) => ColoredBox(
-          color: Ice.night.onSurface(context),
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const MetelBadge(size: 84),
-                const SizedBox(height: 22),
-                Text(
-                  'Не удалось открыть приложение.\nCould not start the app.',
-                  textAlign: TextAlign.center,
-                  style: Font.note.onSurface(context),
-                ),
-                const SizedBox(height: 20),
-                IceButton(text: 'Повторить · Retry', onTap: onRetry),
-              ]),
-            ),
-          ),
-        ),
-      );
 }

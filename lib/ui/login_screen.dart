@@ -79,7 +79,10 @@ class _LoginScreenState extends State<LoginScreen> {
     if (code != null && !_busy) _put(code);
   }
 
-  void _put(String code) => _code.value = TextEditingValue(text: code, selection: TextSelection.collapsed(offset: code.length));
+  void _put(String code) => _code.value = TextEditingValue(
+    text: code,
+    selection: TextSelection.collapsed(offset: code.length),
+  );
 
   /// Клиент вернулся из Telegram со скопированным кодом. Берём только точный код: чужой текст из буфера не читаем дальше.
   Future<void> _peek() async {
@@ -157,12 +160,7 @@ class _LoginScreenState extends State<LoginScreen> {
               left: 0,
               top: 0,
               child: GateScene(
-                frame: GateFrame.fit(
-                  scene,
-                  base: base,
-                  top: safe.top + (tight ? 20 : 30),
-                  pixel: MediaQuery.devicePixelRatioOf(context),
-                ),
+                frame: GateFrame.fit(scene, base: base, top: safe.top + (tight ? 20 : 30), pixel: MediaQuery.devicePixelRatioOf(context)),
                 pose: _pose,
               ),
             ),
@@ -193,12 +191,7 @@ class _LoginScreenState extends State<LoginScreen> {
               return Stack(
                 children: [
                   GateScene(
-                    frame: GateFrame.fit(
-                      room.biggest,
-                      base: base,
-                      top: safe.top + 34,
-                      pixel: MediaQuery.devicePixelRatioOf(context),
-                    ),
+                    frame: GateFrame.fit(room.biggest, base: base, top: safe.top + 34, pixel: MediaQuery.devicePixelRatioOf(context)),
                     pose: _pose,
                   ),
                   Positioned(left: 28, top: safe.top + 20, child: _brand()),
@@ -255,26 +248,22 @@ class _LoginScreenState extends State<LoginScreen> {
               well: panel,
               onFilled: (code) => unawaited(_submit(code)),
             ),
-            AnimatedSize(
-              duration: Motion.of(context, Motion.quick),
-              curve: Motion.ease,
-              alignment: Alignment.topCenter,
-              child: failure == null
-                  ? const SizedBox(width: double.infinity, height: 16)
-                  : Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Center(
-                          heightFactor: 1,
-                          child: BalancedText(
-                            _explain(failure),
-                            style: Font.note.copyWith(color: Ice.bad.onSurface(context), fontWeight: const FontWeight(480)),
-                          ),
+            // Inclusive motion: an inline validation error reflows once, even with animations disabled.
+            failure == null
+                ? const SizedBox(width: double.infinity, height: 16)
+                : Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Center(
+                        heightFactor: 1,
+                        child: BalancedText(
+                          _explain(failure),
+                          style: Font.note.copyWith(color: Ice.bad.onSurface(context), fontWeight: const FontWeight(480)),
                         ),
                       ),
                     ),
-            ),
+                  ),
             ValueListenableBuilder<TextEditingValue>(
               valueListenable: _code,
               builder: (context, value, _) => value.text.isEmpty && !_busy
@@ -287,11 +276,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
             ),
             const SizedBox(height: 10),
-            IceButton(
-              text: strings.loginGetCode,
-              glyph: Glyph.message,
-              onTap: link.isEmpty ? null : () => unawaited(widget.controller.open(link)),
-            ),
+            if (link.isNotEmpty)
+              IceButton(text: strings.loginGetCode, glyph: Glyph.message, onTap: () => unawaited(widget.controller.open(link)))
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text(strings.botNotSet, textAlign: TextAlign.center, style: Font.small.onSurface(context)),
+              ),
             const SizedBox(height: 18),
             Center(child: BalancedText(strings.loginSystems, style: Font.small.onSurface(context))),
           ],

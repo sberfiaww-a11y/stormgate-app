@@ -24,6 +24,8 @@ class PowerButton extends StatefulWidget {
     required this.builder,
     this.reconnecting = false,
     this.problem = false,
+    this.verified = false,
+    this.unavailable = false,
     this.dormant = false,
     this.look,
     this.traffic,
@@ -38,7 +40,7 @@ class PowerButton extends StatefulWidget {
   final VoidCallback? onTap;
   final GateFrame frame;
   final Widget Function(BuildContext context, Widget gate, Widget action) builder;
-  final bool reconnecting, problem;
+  final bool reconnecting, problem, verified, unavailable;
 
   /// Доступ закончился: щель едва светится, пока подписку не продлят.
   final bool dormant;
@@ -47,8 +49,9 @@ class PowerButton extends StatefulWidget {
   final ButtonLook? look;
   final ValueListenable<Traffic>? traffic;
 
-  GatePose get pose =>
-      dormant && state == LinkState.off ? GatePose.dormant : GatePose.of(state, reconnecting: reconnecting, problem: problem);
+  GatePose get pose => dormant && state == LinkState.off
+      ? GatePose.dormant
+      : GatePose.of(state, reconnecting: reconnecting, problem: problem, verified: verified, unavailable: unavailable);
 
   @override
   State<PowerButton> createState() => _PowerButtonState();
@@ -63,7 +66,7 @@ class _PowerButtonState extends State<PowerButton> with SingleTickerProviderStat
   @override
   void didUpdateWidget(PowerButton old) {
     super.didUpdateWidget(old);
-    if (old.state != widget.state && widget.state == LinkState.on) unawaited(HapticFeedback.mediumImpact());
+    if (!old.verified && widget.verified && widget.state == LinkState.on) unawaited(HapticFeedback.mediumImpact());
     if (old.onTap != null && widget.onTap == null) _lean(over: false, pressed: false);
   }
 

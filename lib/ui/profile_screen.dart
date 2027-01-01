@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../config.dart';
@@ -144,6 +145,8 @@ class AccountCard extends StatelessWidget {
                 ),
               ),
               Text(until, style: Font.note.onSurface(context)),
+              const SizedBox(height: 14),
+              _TermStrip(days: days, strings: strings),
             ],
           ] else ...[
             const SizedBox(height: 10),
@@ -169,17 +172,65 @@ class AccountCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 20),
-          IceButton(
-            text: strings.renew,
-            look: ButtonLook.pearl,
-            onTap: () => unawaited(controller.open(controller.session?.renewUrl ?? '')),
-          ),
-          const SizedBox(height: 10),
+          if (controller.session?.renewUrl case final String renew when renew.isNotEmpty) ...[
+            IceButton(text: strings.renew, look: ButtonLook.pearl, onTap: () => unawaited(controller.open(renew))),
+            const SizedBox(height: 10),
+          ],
           IceButton(text: strings.refresh, busy: controller.refreshing, onTap: () => unawaited(controller.refresh())),
+          if (controller.session?.devicesUrl case final String manage when manage.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            IceButton(text: strings.manageDevices, glyph: Glyph.device, onTap: () => unawaited(controller.open(manage))),
+          ],
         ],
       ),
     );
   }
+}
+
+/// A thirty-day view, not an invented percentage of the subscription period.
+class _TermStrip extends StatelessWidget {
+  const _TermStrip({required this.days, required this.strings});
+  final int days;
+  final Strings strings;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: strings.coveredDays(days),
+    container: true,
+    excludeSemantics: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (var i = 0; i < 30; i++)
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    right: i == 29
+                        ? 0
+                        : i % 5 == 4
+                        ? 5
+                        : 2,
+                  ),
+                  child: SizedBox(
+                    height: i % 5 == 0 ? 13 : 9,
+                    child: ColoredBox(
+                      color: i < days
+                          ? (days <= 3 ? Ice.bad : Ice.accent).onSurface(context)
+                          : Ice.dim.onSurface(context).withValues(alpha: 0.23),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        Text(strings.nextMonth, style: Font.small.onSurface(context)),
+      ],
+    ),
+  );
 }
 
 class _Fact extends StatelessWidget {
@@ -203,7 +254,9 @@ class _Fact extends StatelessWidget {
             Slats(filled: used, total: total, height: 15, color: used >= total ? Ice.muted : Ice.accent),
             const SizedBox(width: 9),
           ],
-          Flexible(child: Text(value, maxLines: 2, overflow: TextOverflow.ellipsis, style: Font.strong)),
+          Flexible(
+            child: Text(value, maxLines: 2, overflow: TextOverflow.ellipsis, style: Font.strong),
+          ),
         ],
       ),
     ],
@@ -290,6 +343,34 @@ class _SettingsCardState extends State<SettingsCard> {
             Text(settings.mode == TunnelMode.tun ? strings.modeTunNote : strings.modeProxyNote, style: Font.small.onSurface(context)),
             const SizedBox(height: 18),
           ],
+          Text(strings.appearanceTitle, style: Font.strong),
+          const SizedBox(height: 9),
+          if (compactType(context))
+            for (final (index, title) in [strings.appearanceSystem, strings.appearanceDay, strings.appearanceNight].indexed)
+              Pressable(
+                label: title,
+                selected: index == settings.appearance.index,
+                onTap: () => configure((now) => now.copyWith(appearance: AppearanceMode.values[index])),
+                builder: (context, hovered) => ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(title, style: Font.strong)),
+                        if (index == settings.appearance.index) const GlyphIcon(Glyph.check, color: Ice.accent),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+          else
+            Segments(
+              titles: [strings.appearanceSystem, strings.appearanceDay, strings.appearanceNight],
+              index: settings.appearance.index,
+              onChanged: (index) => configure((now) => now.copyWith(appearance: AppearanceMode.values[index])),
+            ),
+          const SizedBox(height: 18),
           Text(strings.languageTitle, style: Font.strong),
           const SizedBox(height: 9),
           Segments(
@@ -358,13 +439,34 @@ class _ServiceCard extends StatelessWidget {
 }
 
 /// The preview and the platform file picker receive exactly the same immutable bytes.
-class DiagnosticsScreen extends StatelessWidget {
+class DiagnosticsScreen extends StatefulWidget {
   const DiagnosticsScreen({super.key, required this.controller, required this.report});
   final AppController controller;
   final DiagnosticSnapshot report;
+
+  @override
+  State<DiagnosticsScreen> createState() => _DiagnosticsScreenState();
+}
+
+class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
+  bool? _copied;
+
+  Future<void> _copy() async {
+    var done = false;
+    try {
+      // Copy exactly the already-visible, immutable and allowlisted snapshot.
+      // No automatic sharing or second fetch, even if account state later changes.
+      await Clipboard.setData(ClipboardData(text: widget.report.text));
+      done = true;
+    } on Exception {
+      // Clipboard is a local platform service and may be unavailable.
+    }
+    if (mounted) setState(() => _copied = done);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final s = Strings.of(controller.language);
+    final s = Strings.of(widget.controller.language), report = widget.report;
     return ScreenFrame(
       title: s.diagnosticTitle,
       strings: s,
@@ -383,7 +485,21 @@ class DiagnosticsScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        IceButton(text: s.saveReport, glyph: Glyph.document, onTap: () => unawaited(controller.exportJournal(report))),
+        IceButton(text: s.saveReport, glyph: Glyph.document, onTap: () => unawaited(widget.controller.exportJournal(report))),
+        const SizedBox(height: 8),
+        IceButton(text: s.copyReport, glyph: Glyph.paste, onTap: () => unawaited(_copy())),
+        if (_copied case final bool done)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                done ? s.reportCopied : s.reportCopyFailed,
+                textAlign: TextAlign.center,
+                style: Font.note.copyWith(color: (done ? Ice.ok : Ice.bad).onSurface(context)),
+              ),
+            ),
+          ),
       ],
     );
   }

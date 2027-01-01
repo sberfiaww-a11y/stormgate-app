@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,9 +15,15 @@ void main() {
     final helper = await Socket.connect(InternetAddress.loopbackIPv4, server.port);
     helper.add(utf8.encode('HELLO ключ\n'));
     final link = (await arrival)!;
-    final heard = <int>[];
-    final closed = helper.listen(heard.addAll).asFuture<void>();
     const config = '{"tag":"🇸🇪 Швеция · Основной ∞"}';
+    final size = utf8.encode(config).length;
+    final packet = '$size\n${config}STOP\n';
+    final expectedLength = utf8.encode(packet).length;
+    final heard = <int>[], readCommands = Completer<void>();
+    final closed = helper.listen((chunk) {
+      heard.addAll(chunk);
+      if (heard.length >= expectedLength && !readCommands.isCompleted) readCommands.complete();
+    }).asFuture<void>();
     link
       ..sendConfig(config)
       ..stop();
@@ -25,10 +32,12 @@ void main() {
     await helper.flush();
     helper.add(utf8.encode(' строка\n'));
     expect(await lines, ['STARTED', 'LOG первая строка']);
+    // close() is an emergency socket abort, not a write flush. The real host acknowledges STOP.
+    // Wait for the loopback fixture to read both commands before testing its observed payload.
+    await readCommands.future.timeout(const Duration(seconds: 5));
     link.close();
     await closed.catchError((Object _) {});
-    final size = utf8.encode(config).length;
-    expect(utf8.decode(heard), '$size\n${config}STOP\n');
+    expect(utf8.decode(heard), packet);
     helper.destroy();
   });
 

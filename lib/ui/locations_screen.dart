@@ -150,10 +150,7 @@ class _LocationsScreenState extends State<LocationsScreen> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final (place, entry) in groups.entries.indexed) ...[
-                  if (place > 0) const Divider(),
-                  card(entry.key, entry.value),
-                ],
+                for (final (place, entry) in groups.entries.indexed) ...[if (place > 0) const Divider(), card(entry.key, entry.value)],
               ],
             );
       const inset = EdgeInsets.symmetric(horizontal: 16, vertical: 6);
@@ -161,13 +158,9 @@ class _LocationsScreenState extends State<LocationsScreen> {
         if (auto != null) ...[_sheet(card(LocationGroup.auto, auto), inset), const SizedBox(height: 14)],
         _search(context, strings),
         const SizedBox(height: 10),
-        Segments(
-          titles: [strings.all, strings.favorites, strings.recent],
-          index: _tab,
-          onChanged: (index) => setState(() => _tab = index),
-        ),
+        Segments(titles: [strings.all, strings.favorites, strings.recent], index: _tab, onChanged: (index) => setState(() => _tab = index)),
         _order(context, strings),
-        _sheet(catalogue, groups.isEmpty ? const EdgeInsets.fromLTRB(20, 24, 20, 20) : inset),
+        if (auto == null || groups.isNotEmpty) _sheet(catalogue, groups.isEmpty ? const EdgeInsets.fromLTRB(20, 24, 20, 20) : inset),
         if (groups.isNotEmpty) ...[
           const SizedBox(height: 14),
           Padding(
@@ -190,7 +183,12 @@ class _LocationsScreenState extends State<LocationsScreen> {
                   Expanded(
                     child: Semantics(
                       header: true,
-                      child: Text(strings.locations, maxLines: 1, overflow: TextOverflow.ellipsis, style: Font.display.copyWith(fontSize: 25)),
+                      child: Text(
+                        strings.locations,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Font.display.copyWith(fontSize: 25),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -213,7 +211,10 @@ class _LocationsScreenState extends State<LocationsScreen> {
 
   /// На телефоне группы лежат на карточке. Правая панель сама поверхность, и вторая карточка в ней лишняя.
   Widget _sheet(Widget child, EdgeInsets inset) => widget.embedded
-      ? Padding(padding: EdgeInsets.symmetric(vertical: inset.vertical / 2, horizontal: 4), child: child)
+      ? Padding(
+          padding: EdgeInsets.symmetric(vertical: inset.vertical / 2, horizontal: 4),
+          child: child,
+        )
       : Panel(padding: inset, child: child);
 
   Widget _search(BuildContext context, Strings strings) {
@@ -373,62 +374,71 @@ class GroupCard extends StatelessWidget {
       GroupState.checking => (strings.checking, Ice.muted),
       GroupState.unknown => (strings.noData, Ice.muted),
     };
-    final title = strings.groupName(group), best = _best;
-    final head = ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 66),
-      child: Row(
-        children: [
-          FlagIcon(group, size: 34),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                BoltText(title, style: Font.strong.copyWith(fontSize: 17)),
-                const SizedBox(height: 1),
-                Row(
-                  children: [
-                    StateDot(color: tone, size: 6),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        word,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Font.small.copyWith(color: tone.onSurface(context)),
-                      ),
-                    ),
-                    if (onToggle != null) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          strings.routes(profiles.length),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Font.small.onSurface(context),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (onToggle != null) ...[
-            if (!expanded && best.state == PingState.reached) ...[
-              const SizedBox(width: 10),
-              PingText(ping: best, strings: strings),
-            ],
-            const SizedBox(width: 12),
-            AnimatedRotation(
-              turns: expanded ? 0.5 : 0,
-              duration: Motion.of(context, Motion.quick),
-              child: const GlyphIcon(Glyph.more, size: 17, color: Ice.dim),
+    final title = strings.groupName(group), best = _best, large = compactType(context);
+    final name = BoltText(title, style: Font.strong.copyWith(fontSize: 17), multiline: large);
+    final metadata = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 9,
+      runSpacing: 2,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            StateDot(color: tone, size: 6),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(word, style: Font.small.copyWith(color: tone.onSurface(context))),
             ),
           ],
-        ],
-      ),
+        ),
+        if (onToggle != null) Text(strings.routes(profiles.length), style: Font.small.onSurface(context)),
+      ],
+    );
+    final arrow = AnimatedRotation(
+      turns: expanded ? 0.5 : 0,
+      duration: Motion.of(context, Motion.quick),
+      child: const GlyphIcon(Glyph.more, size: 17, color: Ice.dim),
+    );
+    final head = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 66),
+      child: large
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  name,
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FlagIcon(group, size: 26),
+                      const SizedBox(width: 8),
+                      Expanded(child: metadata),
+                      if (onToggle != null) ...[const SizedBox(width: 4), arrow],
+                    ],
+                  ),
+                ],
+              ),
+            )
+          : Row(
+              children: [
+                FlagIcon(group, size: 34),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [name, const SizedBox(height: 1), metadata],
+                  ),
+                ),
+                if (onToggle != null) ...[
+                  if (!expanded && best.state == PingState.reached) ...[const SizedBox(width: 10), PingText(ping: best, strings: strings)],
+                  const SizedBox(width: 12),
+                  arrow,
+                ],
+              ],
+            ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -436,7 +446,14 @@ class GroupCard extends StatelessWidget {
         if (onToggle == null)
           head
         else
-          Pressable(label: '$title. $word', expanded: expanded, scale: 0.99, onTap: onToggle, builder: (_, _) => head),
+          Pressable(
+            key: ValueKey('group-${group.name}'),
+            label: '$title. $word. ${strings.routes(profiles.length)}',
+            expanded: expanded,
+            scale: 0.99,
+            onTap: onToggle,
+            builder: (_, _) => head,
+          ),
         if (automatic)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
@@ -452,13 +469,7 @@ class GroupCard extends StatelessWidget {
 }
 
 class _RouteRow extends StatelessWidget {
-  const _RouteRow({
-    required this.controller,
-    required this.profile,
-    required this.strings,
-    required this.embedded,
-    required this.showPin,
-  });
+  const _RouteRow({required this.controller, required this.profile, required this.strings, required this.embedded, required this.showPin});
 
   final AppController controller;
   final ServerProfile profile;
@@ -476,14 +487,80 @@ class _RouteRow extends StatelessWidget {
       style: Font.strong.copyWith(fontSize: 15.5, fontWeight: FontWeight(chosen ? 560 : 450)),
     );
     final ping = PingText(ping: controller.pingOf(profile), strings: strings);
+    void choose() {
+      unawaited(controller.select(profile));
+      if (!embedded) unawaited(Navigator.of(context).maybePop());
+    }
+
+    final bookmark = Pressable(
+      onTap: () => unawaited(controller.toggleFavorite(profile)),
+      label: '${saved ? strings.unsaveLocation : strings.saveLocation}: $name',
+      toggled: saved,
+      radius: 14,
+      builder: (_, hovered) => SizedBox(
+        width: 44,
+        height: 48,
+        child: Center(
+          child: GlyphIcon(
+            saved ? Glyph.bookmarkFilled : Glyph.bookmark,
+            size: 18,
+            color: saved
+                ? Ice.accent
+                : hovered
+                ? Ice.text
+                : Ice.dim,
+          ),
+        ),
+      ),
+    );
+    final pin = GlyphButton(
+      glyph: Glyph.pin,
+      label: '${controller.settings.pinned == profile.tag ? strings.unpin : strings.pin}: $name',
+      color: controller.settings.pinned == profile.tag ? Ice.accent : Ice.dim,
+      onTap: () => unawaited(controller.pin(profile)),
+    );
+    if (large) {
+      // At 200%, route names own a full line. Independent bookmark and pin controls sit
+      // by the latency below, rather than narrowing the word to a few characters.
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: DecoratedBox(
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), color: (chosen ? Ice.raise : Ice.none).onSurface(context)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Pressable(
+                  label: name,
+                  selected: chosen,
+                  radius: 10,
+                  onTap: choose,
+                  builder: (context, hovered) => ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Align(alignment: Alignment.centerLeft, child: title),
+                  ),
+                ),
+                Row(
+                  children: [
+                    if (chosen) ...[const GlyphIcon(Glyph.check, size: 16, color: Ice.accent), const SizedBox(width: 6)],
+                    Expanded(child: ping),
+                    const SizedBox(width: 2),
+                    bookmark,
+                    if (showPin && saved) pin,
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Row(
       children: [
         Expanded(
           child: Pressable(
-            onTap: () {
-              unawaited(controller.select(profile));
-              if (!embedded) unawaited(Navigator.of(context).maybePop());
-            },
+            onTap: choose,
             label: name,
             selected: chosen,
             radius: 14,
@@ -493,12 +570,13 @@ class _RouteRow extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
-                color: (chosen
-                        ? Ice.raise
-                        : hovered
-                        ? Ice.line
-                        : Ice.none)
-                    .onSurface(context),
+                color:
+                    (chosen
+                            ? Ice.raise
+                            : hovered
+                            ? Ice.line
+                            : Ice.none)
+                        .onSurface(context),
               ),
               child: Row(
                 children: [
@@ -509,49 +587,17 @@ class _RouteRow extends StatelessWidget {
                       child: chosen ? const GlyphIcon(Glyph.check, size: 17, color: Ice.accent) : null,
                     ),
                   ),
-                  if (large)
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [title, ping]),
-                    )
-                  else ...[
-                    Expanded(child: title),
-                    const SizedBox(width: 8),
-                    ping,
-                  ],
+                  Expanded(child: title),
+                  const SizedBox(width: 8),
+                  ping,
                 ],
               ),
             ),
           ),
         ),
         const SizedBox(width: 2),
-        Pressable(
-          onTap: () => unawaited(controller.toggleFavorite(profile)),
-          label: '${saved ? strings.unsaveLocation : strings.saveLocation}: $name',
-          toggled: saved,
-          radius: 14,
-          builder: (_, hovered) => SizedBox(
-            width: 44,
-            height: 48,
-            child: Center(
-              child: GlyphIcon(
-                saved ? Glyph.bookmarkFilled : Glyph.bookmark,
-                size: 18,
-                color: saved
-                    ? Ice.accent
-                    : hovered
-                    ? Ice.text
-                    : Ice.dim,
-              ),
-            ),
-          ),
-        ),
-        if (showPin && saved)
-          GlyphButton(
-            glyph: Glyph.pin,
-            label: '${controller.settings.pinned == profile.tag ? strings.unpin : strings.pin}: $name',
-            color: controller.settings.pinned == profile.tag ? Ice.accent : Ice.dim,
-            onTap: () => unawaited(controller.pin(profile)),
-          ),
+        bookmark,
+        if (showPin && saved) pin,
       ],
     );
   }
@@ -581,14 +627,17 @@ class PingText extends StatelessWidget {
       return word.isEmpty ? const SizedBox.shrink() : Text(word, style: Font.small.copyWith(color: tone.onSurface(context)));
     }
     final tone = value <= 180 ? Ice.ok : (value <= 300 ? Ice.accent : Ice.muted);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    final latency = Text(fill(strings.milliseconds, {'value': value}), style: Font.count.copyWith(color: Ice.text.onSurface(context)));
+    // Numeric latency remains readable at 200%. The redundant five-slat meter gives way
+    // before text wraps; neither the digits nor the unit are clipped in a narrow route row.
+    if (!slats || compactType(context)) return latency;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (slats) ...[
-          Slats(filled: _slats(value), total: 5, color: tone, height: 11, width: 2, gap: 2),
-          const SizedBox(width: 8),
-        ],
-        Text(fill(strings.milliseconds, {'value': value}), style: Font.count.copyWith(color: Ice.text.onSurface(context))),
+        Slats(filled: _slats(value), total: 5, color: tone, height: 11, width: 2, gap: 2),
+        latency,
       ],
     );
   }

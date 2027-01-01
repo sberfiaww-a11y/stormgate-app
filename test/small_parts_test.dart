@@ -33,8 +33,12 @@ void main() {
       final late = DateTime.utc(2026, 12, 31, 22, 30);
       expect(formatDate(late, russian: true), '01.01.2027');
       expect(formatDate(late, russian: false), '1 Jan 2027');
-      expect([for (final days in [1, 3, 5, 11, 21, 112]) formatDays(days, russian: true)],
-          ['1 день', '3 дня', '5 дней', '11 дней', '21 день', '112 дней']);
+      expect(
+        [
+          for (final days in [1, 3, 5, 11, 21, 112]) formatDays(days, russian: true),
+        ],
+        ['1 день', '3 дня', '5 дней', '11 дней', '21 день', '112 дней'],
+      );
       expect([formatDays(1, russian: false), formatDays(3, russian: false)], ['1 day', '3 days']);
       expect(fill('{used} из {limit}', {'used': 1, 'limit': '∞'}), '1 из ∞');
     });
@@ -80,13 +84,15 @@ void main() {
 
   group('обновления', () {
     Map<String, Object?> manifest(String version, {String url = 'https://files.stormgate.test/a.apk'}) => {
-          'version': version,
-          'notes': {'ru': 'Быстрее', 'en': 'Faster'},
-          'android': {'url': url},
-        };
+      'version': version,
+      'notes': {'ru': 'Быстрее', 'en': 'Faster'},
+      'android': {'url': url},
+    };
 
     test('предлагается только более новая версия для своей системы', () {
-      expect(parseUpdate(manifest('1.10.0'), current: '1.9.3', system: 'android')!.notes['ru'], 'Быстрее');
+      final source = Uri.parse('https://files.stormgate.test/latest.json');
+      expect(parseUpdate(manifest('1.10.0'), current: '1.9.3', system: 'android', manifest: source)!.notes['ru'], 'Быстрее');
+      expect(parseUpdate(manifest('1.10.0'), current: '1.9.3', system: 'android'), isNull);
       for (final (json, current, system) in [
         (manifest('1.9.3'), '1.9.3', 'android'),
         (manifest('1.9.2'), '1.9.3', 'android'),
@@ -96,16 +102,126 @@ void main() {
         (manifest('2.0'), '1.0.0', 'android'),
         (null, '1.0.0', 'android'),
       ]) {
-        expect(parseUpdate(json, current: current, system: system), isNull);
+        expect(parseUpdate(json, current: current, system: system, manifest: source), isNull);
       }
       expect(compareVersions('1.0.0+5', '1.0.0-beta'), 0);
       expect(compareVersions('1.0.10', '1.0.9'), 1);
     });
 
+    test('доверие известно до запроса, соседние публичные суффиксы и неоднозначные адреса не разрешены', () {
+      final source = Uri.parse('https://files.owner.co.uk/latest.json');
+      for (final url in ['https://files.owner.co.uk/build.exe', 'https://cdn.files.owner.co.uk/build.exe']) {
+        expect(isTrustedUpdateHost(Uri.parse(url), source), isTrue, reason: url);
+      }
+      for (final url in [
+        'https://other.co.uk/build.exe',
+        'https://other.owner.co.uk/build.exe',
+        'https://files.owner.co.uk.other.test/build.exe',
+        'https://evilfiles.owner.co.uk/build.exe',
+        'https://files.owner.co.uk:444/build.exe',
+        'https://files.owner.co.uk./build.exe',
+        'https://guest@files.owner.co.uk/build.exe',
+        'https://files.owner.co.uk/build.exe#fragment',
+        'https://files.owner.co.uk/a%2fb.exe',
+        'http://files.owner.co.uk/build.exe',
+      ]) {
+        expect(isTrustedUpdateHost(Uri.parse(url), source), isFalse, reason: url);
+      }
+      expect(isTrustedUpdateHost(Uri.parse('https://another.github.io/a.apk'), Uri.parse('https://owner.github.io/latest.json')), isFalse);
+      expect(isTrustedUpdateHost(Uri.parse('https://files.owner.co.uk/build.exe'), null), isFalse);
+    });
+
+    test('явно утверждённый origin разрешает файл, но не соседний хост, порт или редирект manifest', () async {
+      final source = Uri.parse('https://files.owner.co.uk/latest.json');
+      final extra = Uri.parse('https://downloads.owner.co.uk');
+      final json = manifest('2.0.0', url: 'https://downloads.owner.co.uk/build.apk');
+      expect(parseUpdate(json, current: '1.0.0', system: 'android', manifest: source), isNull);
+      expect(parseUpdate(json, current: '1.0.0', system: 'android', manifest: source, downloadOrigin: extra), isNotNull);
+      for (final url in [
+        'https://cdn.downloads.owner.co.uk/build.apk',
+        'https://downloads.owner.co.uk.attacker.test/build.apk',
+        'https://downloads.owner.co.uk:444/build.apk',
+        'https://guest@downloads.owner.co.uk/build.apk',
+      ]) {
+        expect(
+          parseUpdate(
+            manifest('2.0.0', url: url),
+            current: '1.0.0',
+            system: 'android',
+            manifest: source,
+            downloadOrigin: extra,
+          ),
+          isNull,
+        );
+      }
+      expect(
+        parseUpdate(
+          json,
+          current: '1.0.0',
+          system: 'android',
+          manifest: source,
+          downloadOrigin: Uri.parse('https://downloads.owner.co.uk/path'),
+        ),
+        isNull,
+      );
+      expect(
+        parseUpdate(
+          json,
+          current: '1.0.0',
+          system: 'android',
+          manifest: source,
+          downloadOrigin: Uri.parse('https://downloads.owner.co.uk?x=1'),
+        ),
+        isNull,
+      );
+      final server = FakeServer()
+        ..on('/latest.json', [
+          const HttpReply(302, '', {'location': 'https://downloads.owner.co.uk/other.json'}),
+        ]);
+      final api = UpdateApi(server.send, source.toString(), downloadOrigin: extra.toString());
+      expect(await api.check(current: '1.0.0', system: 'android'), isNull);
+      expect(server.asked.length, 1);
+      server.on('/latest.json', [const HttpReply(200, '{"version":"2.0.0","android":{"url":"https://downloads.owner.co.uk/build.apk"}}')]);
+      expect((await api.check(current: '1.0.0', system: 'android'))!.url, Uri.parse('https://downloads.owner.co.uk/build.apk'));
+    });
+
+    test('GitHub допускает только свой owner/repo и известный CDN при редиректе', () async {
+      const source = 'https://github.com/owner/app/releases/latest/download/latest.json';
+      const tagged = 'https://github.com/owner/app/releases/download/v2.0.0/latest.json';
+      const apk = 'https://github.com/owner/app/releases/download/v2.0.0/StormGate.apk';
+      final initial = Uri.parse(source);
+      expect(isTrustedUpdateHost(Uri.parse(apk), initial), isTrue);
+      for (final url in [
+        'https://github.com/another/app/releases/download/v2.0.0/StormGate.apk',
+        'https://github.com/owner/app-other/releases/download/v2.0.0/StormGate.apk',
+        'https://github.com/owner/app/issues/42',
+        'https://github.com/owner/app/releases/download/v2.0.0/a%2fb.apk',
+        'https://raw.githubusercontent.com/owner/app/main/latest.json',
+        'https://github.com.attacker.test/owner/app/releases/download/v2.0.0/a.apk',
+        'https://evil.release-assets.githubusercontent.com/file',
+      ]) {
+        expect(isTrustedUpdateHost(Uri.parse(url), initial, githubCdn: true), isFalse, reason: url);
+      }
+      for (final host in ['release-assets.githubusercontent.com', 'objects.githubusercontent.com']) {
+        final cdn = Uri.parse('https://$host/fixture/file?sig=fixture');
+        expect(isTrustedUpdateHost(cdn, initial), isFalse);
+        expect(isTrustedUpdateHost(cdn, initial, githubCdn: true), isTrue);
+      }
+      final server = FakeServer()
+        ..on(Uri.parse(source).path, [
+          const HttpReply(302, '', {'location': tagged}),
+        ])
+        ..on(Uri.parse(tagged).path, [
+          const HttpReply(302, '', {'location': 'https://release-assets.githubusercontent.com/fixture/file?sig=fixture'}),
+        ])
+        ..on('/fixture/file', [const HttpReply(200, '{"version":"2.0.0","android":{"url":"$apk"}}')]);
+      expect((await UpdateApi(server.send, source).check(current: '1.0.0', system: 'android'))!.url, Uri.parse(apk));
+    });
+
     test('переход на хранилище файлов выполняется, на http нет', () async {
       final server = FakeServer()
         ..on('/latest.json', [
-          const HttpReply(302, '', {'location': 'https://objects.stormgate.test/file'}),
+          const HttpReply(302, '', {'location': 'https://objects.files.stormgate.test/file'}),
         ])
         ..on('/file', [const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://files.stormgate.test/a.apk"}}')]);
       final api = UpdateApi(server.send, 'https://files.stormgate.test/latest.json');
@@ -118,9 +234,7 @@ void main() {
         const HttpReply(302, '', {'location': 'https://evil.example/file'}),
       ]);
       expect(await api.check(current: '1.0.0', system: 'android'), isNull);
-      server.on('/latest.json', [
-        const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://evil.example/a.apk"}}'),
-      ]);
+      server.on('/latest.json', [const HttpReply(200, '{"version":"9.0.0","android":{"url":"https://evil.example/a.apk"}}')]);
       expect(await api.check(current: '1.0.0', system: 'android'), isNull);
       expect(await UpdateApi(server.send, '').check(current: '1.0.0', system: 'android'), isNull);
       server.on('/latest.json', [const HttpReply(404, '')]);
@@ -132,8 +246,10 @@ void main() {
     Future<Object> enter(HttpReply answer, {String base = 'https://sub.stormgate.test'}) async {
       final server = FakeServer()..on('/api/app/exchange', [answer]);
       try {
-        return await AuthApi(server.send, base)
-            .exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'android', model: 'Pixel 8', headers: const {'User-Agent': 'x'});
+        return await AuthApi(
+          server.send,
+          base,
+        ).exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'android', model: 'Pixel 8', headers: const {'User-Agent': 'x'});
       } on LoginFailure catch (failure) {
         return failure.error;
       }
@@ -141,8 +257,10 @@ void main() {
 
     test('успешный вход и тело запроса', () async {
       final server = FakeServer()..on('/api/app/exchange', [reply('exchange_ok')]);
-      final session = await AuthApi(server.send, 'https://sub.stormgate.test')
-          .exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'windows', model: 'ПК', headers: const {});
+      final session = await AuthApi(
+        server.send,
+        'https://sub.stormgate.test',
+      ).exchange(code: 'A7K9M2', hwid: '0123456789abcdef', system: 'windows', model: 'ПК', headers: const {});
       expect(session.subscriptionUrl.path, '/fixture-token-1');
       final ask = server.asked.single;
       expect((ask.method, ask.uri.path), ('POST', '/api/app/exchange'));

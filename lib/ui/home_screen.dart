@@ -63,17 +63,23 @@ class _HomeScreenState extends State<HomeScreen> {
 /// Доступ закончился, и туннеля нет: вместо подключения предлагаем то, что вернёт доступ.
 bool _shut(AppController controller) => controller.account != null && !controller.hasAccess && controller.link == LinkState.off;
 
-bool _silent(AppController controller) => controller.link == LinkState.on && controller.routeSilent;
+/// Access actions come exclusively from this account's real links.
+String? _accessLink(AppController controller) {
+  final url = controller.account?.state == AccessState.deviceLimit ? controller.session?.devicesUrl : controller.session?.renewUrl;
+  return url == null || url.isEmpty ? null : url;
+}
 
 /// Слово состояния и пояснение к нему. Берутся только из состояния контроллера.
 (String, String) _status(AppController controller, Strings strings) {
   if (_shut(controller)) {
-    return switch (controller.account!.state) {
+    final (title, note) = switch (controller.account!.state) {
       AccessState.paused => (strings.paused, strings.pausedNote),
       AccessState.deviceLimit => (strings.devicesFull, strings.devicesFullNote),
       AccessState.active || AccessState.expired => (strings.expired, strings.expiredNote),
     };
+    return (title, _accessLink(controller) == null ? strings.refreshAccessNote : note);
   }
+  final proxy = controller.activeMode == TunnelMode.proxy;
   return switch (controller.link) {
     LinkState.off when controller.linkProblem != null => (
       controller.linkProblem == NoticeCode.revoked ? strings.interrupted : strings.error,
@@ -83,8 +89,16 @@ bool _silent(AppController controller) => controller.link == LinkState.on && con
     LinkState.connecting when controller.reconnecting => (strings.reconnect, strings.hintReconnect),
     LinkState.connecting => (strings.stateConnecting, strings.hintConnecting),
     LinkState.stopping => (strings.stateStopping, ''),
-    LinkState.on when controller.routeSilent => (strings.stateSilent, strings.hintSilent),
-    LinkState.on => (strings.stateOn, controller.activeMode == TunnelMode.proxy ? strings.hintProxy : strings.hintOn),
+    LinkState.on when controller.routeSilent => (strings.stateSilent, proxy ? strings.proxyRouteSilentNote : strings.hintSilent),
+    LinkState.on when controller.routePhase == RoutePhase.unavailable => (
+      strings.routeUnverified,
+      proxy ? strings.proxyRouteUnverifiedNote : strings.routeUnverifiedNote,
+    ),
+    LinkState.on when !controller.routeVerified => (
+      strings.routeChecking,
+      proxy ? strings.proxyRouteCheckingNote : strings.routeCheckingNote,
+    ),
+    LinkState.on => (strings.stateOn, proxy ? strings.hintProxy : strings.hintOn),
   };
 }
 
@@ -95,9 +109,10 @@ PowerButton _power(
   required GateFrame frame,
   required Widget Function(BuildContext context, Widget gate, Widget action) builder,
 }) {
-  final shut = _shut(controller), session = controller.session;
-  final devices = shut && controller.account!.state == AccessState.deviceLimit && (session?.devicesUrl.isNotEmpty ?? false);
+  final shut = _shut(controller), url = _accessLink(controller);
+  final devices = shut && controller.account!.state == AccessState.deviceLimit && url != null;
   final label = switch (controller.link) {
+    LinkState.off when shut && url == null => strings.refresh,
     LinkState.off when devices => strings.manageDevices,
     LinkState.off when shut => strings.renew,
     LinkState.off when controller.linkProblem != null => strings.retry,
@@ -107,8 +122,8 @@ PowerButton _power(
   };
   final VoidCallback? action = switch (controller.link) {
     LinkState.stopping => null,
-    LinkState.off when devices => () => unawaited(controller.open(session!.devicesUrl)),
-    LinkState.off when shut => () => unawaited(controller.open(session?.renewUrl ?? '')),
+    LinkState.off when shut && url != null => () => unawaited(controller.open(url)),
+    LinkState.off when shut => controller.refreshing ? null : () => unawaited(controller.refresh()),
     _ => () => unawaited(controller.toggle()),
   };
   return PowerButton(
@@ -117,6 +132,8 @@ PowerButton _power(
     onTap: action,
     frame: frame,
     reconnecting: controller.reconnecting,
+    verified: controller.routeVerified,
+    unavailable: controller.routePhase == RoutePhase.unavailable,
     problem: controller.linkProblem != null || controller.routeSilent,
     dormant: shut,
     traffic: controller.traffic,
@@ -144,12 +161,7 @@ class _TallHome extends StatelessWidget {
     final least = safe.top + 56 + 150;
     final base = math.max(least, view.height - safe.bottom - above - words - below - (type - 1) * 150);
     final scene = Size(view.width, base + (tight ? 74 : 98));
-    final frame = GateFrame.fit(
-      scene,
-      base: base,
-      top: safe.top + (tight ? 20 : 30),
-      pixel: MediaQuery.devicePixelRatioOf(context),
-    );
+    final frame = GateFrame.fit(scene, base: base, top: safe.top + (tight ? 20 : 30), pixel: MediaQuery.devicePixelRatioOf(context));
     final shut = _shut(controller);
 
     Widget page(Widget child) => Center(
@@ -237,7 +249,7 @@ class _Slot extends StatelessWidget {
   Widget build(BuildContext context) {
     final rows = <Widget>[
       if (controller.alternative != null) _Alternative(controller: controller, strings: strings),
-      if (controller.link == LinkState.on && controller.since != null && controller.alternative == null)
+      if (controller.routeVerified && controller.since != null && controller.alternative == null)
         SessionPanel(controller: controller, strings: strings),
       ..._quickRows(controller, strings),
     ];
@@ -249,7 +261,9 @@ List<Widget> _quickRows(AppController controller, Strings strings) {
   final last = controller.profiles?.find(controller.settings.lastConnected);
   final pinned = controller.profiles?.find(controller.settings.pinned);
   return [
-    if (_shut(controller))
+    if (controller.routeSilent || controller.routePhase == RoutePhase.unavailable)
+      LinkRow(glyph: Glyph.refresh, title: strings.retryRoute, onTap: () => unawaited(controller.recheckRoute())),
+    if (_shut(controller) && _accessLink(controller) != null)
       LinkRow(
         glyph: Glyph.refresh,
         title: strings.refresh,
@@ -264,12 +278,7 @@ List<Widget> _quickRows(AppController controller, Strings strings) {
         onTap: () => unawaited(controller.connectLast()),
       ),
     if (pinned != null && pinned.tag != controller.selected?.tag)
-      LinkRow(
-        glyph: Glyph.pin,
-        title: strings.routeName(pinned),
-        note: strings.pinned,
-        onTap: () => unawaited(controller.select(pinned)),
-      ),
+      LinkRow(glyph: Glyph.pin, title: strings.routeName(pinned), note: strings.pinned, onTap: () => unawaited(controller.select(pinned))),
   ];
 }
 
@@ -287,9 +296,7 @@ class _WideHome extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Expanded(
-        child: LayoutBuilder(builder: (context, room) => _stage(context, room.biggest)),
-      ),
+      Expanded(child: LayoutBuilder(builder: (context, room) => _stage(context, room.biggest))),
       SizedBox(
         width: paneWidth(context),
         child: ColoredBox(
@@ -301,96 +308,144 @@ class _WideHome extends StatelessWidget {
   );
 
   Widget _stage(BuildContext context, Size room) {
-    final safe = MediaQuery.paddingOf(context), type = typeScale(context);
-    final narrow = room.width < 720, shut = _shut(controller), on = controller.link == LinkState.on && controller.since != null;
-    final foot = (narrow ? 262.0 : 218.0) + (type - 1) * 120 + safe.bottom;
-    final base = math.max(260.0, room.height - foot);
-    final frame = GateFrame.fit(
-      room,
-      base: base,
-      top: safe.top + 34,
-      pixel: MediaQuery.devicePixelRatioOf(context),
-    );
+    final safe = MediaQuery.paddingOf(context), scale = typeScale(context);
+    final compact = room.width < 690, tightFacts = room.width < 620;
+    final verified = controller.routeVerified && controller.since != null;
+    final shut = _shut(controller);
     final quick = [
       if (controller.alternative != null) _Alternative(controller: controller, strings: strings),
       ..._quickRows(controller, strings),
     ];
-    final session = on ? SessionPanel(controller: controller, strings: strings) : null;
-    final account = AccountStrip(controller: controller, strings: strings);
+    // The reflection ends ABOVE the text. The information rail may grow or scroll instead
+    // of colliding with the bright arch, especially in a narrow, short desktop window.
+    final rail =
+        (tightFacts
+            ? (verified ? 275.0 : 224.0)
+            : compact || (verified && room.width < 900)
+            ? 220.0
+            : 182.0) +
+        (scale - 1) * 160 +
+        (quick.isEmpty ? 0 : 70) +
+        safe.bottom;
+    final scene = Size(room.width, math.max(226, room.height - rail));
+    final reflected = (scene.height * 0.19).clamp(52.0, 106.0);
+    final frame = GateFrame.fit(scene, base: scene.height - reflected, top: safe.top + 32, pixel: MediaQuery.devicePixelRatioOf(context));
+    final floor = Ice.night.onSurface(context);
     final route = shut ? null : LocationCard(controller: controller, strings: strings, plain: true);
+    final session = verified ? SessionPanel(controller: controller, strings: strings) : null;
+    final account = AccountStrip(controller: controller, strings: strings);
+    final inset = compact ? 22.0 : 32.0;
     return _power(
       controller,
       strings,
       frame: frame,
-      builder: (context, gate, action) => Stack(
-        fit: StackFit.expand,
-        children: [
-          gate,
-          Positioned(
-            left: 28,
-            right: 20,
-            top: safe.top + 20,
-            child: _Header(controller: controller, strings: strings),
-          ),
-          Positioned(
-            left: 36,
-            right: 36,
-            bottom: safe.bottom + 18,
-            child: Center(
-              heightFactor: 1,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1040),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+      builder: (context, gate, action) => SingleChildScrollView(
+        child: ColoredBox(
+          color: floor,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox.fromSize(
+                size: scene,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: _Words(controller: controller, strings: strings, size: narrow ? 34 : 44, start: true),
+                    gate,
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: reflected * 0.65,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [floor.withValues(alpha: 0), floor],
+                            ),
+                          ),
                         ),
-                        SizedBox(width: narrow ? 24 : 120),
-                        ConstrainedBox(constraints: BoxConstraints(maxWidth: narrow ? 180 : 232), child: action),
-                      ],
+                      ),
                     ),
-                    if (quick.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          for (final (place, row) in quick.take(2).indexed) ...[
-                            if (place > 0) const SizedBox(width: 28),
-                            Expanded(child: row),
-                          ],
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 18),
-                    const Divider(),
-                    const SizedBox(height: 10),
-                    if (narrow) ...[
-                      ?route,
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          if (session != null) ...[Expanded(flex: 6, child: session), const SizedBox(width: 12)],
-                          Expanded(flex: 7, child: account),
-                        ],
-                      ),
-                    ] else
-                      Row(
-                        children: [
-                          if (route != null) ...[Expanded(flex: 9, child: route), const SizedBox(width: 20)],
-                          if (session != null) ...[Expanded(flex: 9, child: session), const SizedBox(width: 12)],
-                          Expanded(flex: 9, child: account),
-                        ],
-                      ),
+                    Positioned(
+                      left: inset,
+                      right: inset - 5,
+                      top: safe.top + 15,
+                      child: _Header(controller: controller, strings: strings),
+                    ),
                   ],
                 ),
               ),
-            ),
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1100),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(inset, 4, inset, safe.bottom + 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: _Words(
+                                controller: controller,
+                                strings: strings,
+                                size: tightFacts
+                                    ? 32
+                                    : compact
+                                    ? 36
+                                    : 44,
+                                start: true,
+                              ),
+                            ),
+                            SizedBox(width: compact ? 12 : 32),
+                            SizedBox(
+                              width: tightFacts
+                                  ? 146
+                                  : compact
+                                  ? 176
+                                  : 210,
+                              child: action,
+                            ),
+                          ],
+                        ),
+                        if (quick.isNotEmpty) ...[const SizedBox(height: 8), ...quick],
+                        const SizedBox(height: 12),
+                        const Divider(),
+                        const SizedBox(height: 7),
+                        if (tightFacts) ...[
+                          ?route,
+                          if (session != null) ...[const SizedBox(height: 6), session],
+                          const SizedBox(height: 6),
+                          account,
+                        ] else if (room.width < 900 && session != null) ...[
+                          ?route,
+                          Row(
+                            children: [
+                              Expanded(child: session),
+                              const SizedBox(width: 24),
+                              Expanded(child: account),
+                            ],
+                          ),
+                        ] else
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              if (route != null) ...[Expanded(flex: 10, child: route), const SizedBox(width: 20)],
+                              if (session != null) ...[Expanded(flex: 9, child: session), const SizedBox(width: 20)],
+                              Expanded(flex: 12, child: account),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -451,7 +506,7 @@ class _Words extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (title, hint) = _status(controller, strings);
-    final since = controller.since, clock = controller.link == LinkState.on && since != null && !_silent(controller);
+    final since = controller.since, clock = controller.routeVerified && since != null;
     // Слово и так крупное: вслед за настройкой системы оно растёт меньше обычного текста, иначе не помещалось бы в строку.
     final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3), letter = title.length > 16 ? size * 0.76 : size;
     final side = start ? Alignment.bottomLeft : Alignment.bottomCenter;
@@ -597,7 +652,16 @@ class LocationCard extends StatelessWidget {
     final stacked = compactType(context), name = strings.routeName(profile);
     final latency = ValueListenableBuilder<Map<String, Ping>>(
       valueListenable: controller.pings,
-      builder: (context, _, _) => PingText(ping: controller.pingOf(profile), strings: strings, quiet: true, slats: plain),
+      builder: (context, _, _) => PingText(
+        ping: switch (controller.routePhase) {
+          RoutePhase.checking => Ping.measuring,
+          RoutePhase.unavailable => Ping.unknown,
+          _ => controller.pingOf(profile),
+        },
+        strings: strings,
+        quiet: true,
+        slats: plain,
+      ),
     );
     final flag = AnimatedSwitcher(
       duration: Motion.of(context, Motion.quick),
@@ -613,12 +677,13 @@ class LocationCard extends StatelessWidget {
         padding: EdgeInsets.symmetric(horizontal: plain ? 0 : 16, vertical: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(18),
-          color: (plain
-                  ? Ice.none
-                  : hovered
-                  ? Ice.raise
-                  : Ice.glass)
-              .onSurface(context),
+          color:
+              (plain
+                      ? Ice.none
+                      : hovered
+                      ? Ice.raise
+                      : Ice.glass)
+                  .onSurface(context),
         ),
         child: Row(
           children: [
@@ -628,7 +693,10 @@ class LocationCard extends StatelessWidget {
               child: stacked
                   ? Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [Text(name, style: Font.strong), latency],
+                      children: [
+                        Text(name, style: Font.strong),
+                        latency,
+                      ],
                     )
                   : _RouteName(name),
             ),
@@ -677,10 +745,7 @@ class _Alternative extends StatelessWidget {
         duration: Motion.of(context, Motion.quick),
         constraints: const BoxConstraints(minHeight: 60),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          color: (hovered ? Ice.toneHigh : Ice.tone).onSurface(context),
-        ),
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(18), color: (hovered ? Ice.toneHigh : Ice.tone).onSurface(context)),
         child: Row(
           children: [
             FlagIcon(route.group, size: 30),
@@ -877,7 +942,10 @@ class AccountStrip extends StatelessWidget {
     final facts = ConstrainedBox(
       constraints: BoxConstraints(minHeight: MediaQuery.sizeOf(context).height < 720 ? 46 : 52),
       child: _Pair(
-        _Fact(title: strings.accessTerm, child: Text(term, style: value)),
+        _Fact(
+          title: strings.accessTerm,
+          child: Text(term, style: value),
+        ),
         _Fact(
           title: strings.devices,
           child: Row(

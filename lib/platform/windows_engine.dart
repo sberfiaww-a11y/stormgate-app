@@ -54,6 +54,8 @@ class WindowsEngine implements VpnEngine {
         _commands.add(EngineCommand.toggle);
       case 'quit':
         _commands.add(EngineCommand.quit);
+      case 'visibility':
+        _commands.add(call.arguments == 'hidden' ? EngineCommand.hidden : EngineCommand.shown);
     }
     return null;
   }
@@ -97,10 +99,7 @@ class WindowsEngine implements VpnEngine {
         '--token=$token',
         '--mode=${request.mode.name}',
         '--control=${request.control.port}',
-        if (request.mode == TunnelMode.proxy) ...[
-          '--proxy=${request.proxyPort}',
-          '--lan=${request.lanDirect ? 1 : 0}',
-        ],
+        if (request.mode == TunnelMode.proxy) ...['--proxy=${request.proxyPort}', '--lan=${request.lanDirect ? 1 : 0}'],
       ],
     });
     if (outcome != 'ok') {
@@ -123,10 +122,7 @@ class WindowsEngine implements VpnEngine {
     }
     _host = host;
     final started = Completer<void>();
-    _reading = host.lines.listen(
-      (line) => _hear(line, started),
-      onDone: () => _lost(started),
-    );
+    _reading = host.lines.listen((line) => _hear(line, started), onDone: () => _lost(started));
     host.sendConfig(jsonEncode(request.config));
     try {
       await started.future.timeout(const Duration(seconds: 25));

@@ -50,10 +50,8 @@ class GlyphIcon extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(
-    size: Size.square(size * glyphScale(context)),
-    painter: _GlyphPainter(glyph, color.onSurface(context)),
-  );
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size * glyphScale(context)), painter: _GlyphPainter(glyph, color.onSurface(context)));
 }
 
 class _GlyphPainter extends CustomPainter {
@@ -163,10 +161,11 @@ class _FlagPainter extends CustomPainter {
 /// Название с молнией. Системный знак цветной и на каждой платформе свой, поэтому он нарисован в ледяном тоне.
 /// Для чтения вслух и поиска остаётся исходная строка.
 class BoltText extends StatelessWidget {
-  const BoltText(this.text, {super.key, this.style});
+  const BoltText(this.text, {super.key, this.style, this.multiline = false});
 
   final String text;
   final TextStyle? style;
+  final bool multiline;
 
   static final RegExp _bolt = RegExp('⚡\uFE0F?');
 
@@ -196,8 +195,8 @@ class BoltText extends StatelessWidget {
       child: Text.rich(
         TextSpan(children: spans),
         style: merged,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+        maxLines: multiline ? null : 1,
+        overflow: multiline ? TextOverflow.clip : TextOverflow.ellipsis,
       ),
     );
   }

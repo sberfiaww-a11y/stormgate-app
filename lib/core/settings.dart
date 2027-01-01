@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'core_config.dart';
 
+enum AppearanceMode { system, day, night }
+
 /// Настройки без секретов. Лежат обычным файлом рядом с приложением.
 class AppSettings {
   const AppSettings({
     this.language = '',
+    this.appearance = AppearanceMode.system,
     this.autoConnect = false,
     this.lanDirect = true,
     this.mode = TunnelMode.tun,
@@ -19,6 +22,7 @@ class AppSettings {
 
   /// Пусто: язык системы.
   final String language;
+  final AppearanceMode appearance;
   final bool autoConnect;
   final bool lanDirect;
   final TunnelMode mode;
@@ -31,6 +35,7 @@ class AppSettings {
 
   AppSettings copyWith({
     String? language,
+    AppearanceMode? appearance,
     bool? autoConnect,
     bool? lanDirect,
     TunnelMode? mode,
@@ -41,6 +46,7 @@ class AppSettings {
     String? lastConnected,
   }) => AppSettings(
     language: language ?? this.language,
+    appearance: appearance ?? this.appearance,
     autoConnect: autoConnect ?? this.autoConnect,
     lanDirect: lanDirect ?? this.lanDirect,
     mode: mode ?? this.mode,
@@ -61,9 +67,10 @@ class AppSettings {
       return fallback;
     }
     if (json is! Map) return fallback;
-    final language = json['language'], selected = json['selected'];
+    final language = json['language'], selected = json['selected'], appearance = json['appearance'];
     return AppSettings(
       language: language == 'ru' || language == 'en' ? '$language' : '',
+      appearance: AppearanceMode.values.firstWhere((mode) => mode.name == appearance, orElse: () => AppearanceMode.system),
       autoConnect: json['auto_connect'] == true,
       lanDirect: json['lan_direct'] != false,
       mode: json['mode'] == TunnelMode.proxy.name ? TunnelMode.proxy : TunnelMode.tun,
@@ -81,6 +88,7 @@ class AppSettings {
 
   String encode() => jsonEncode({
     'language': language,
+    'appearance': appearance.name,
     'auto_connect': autoConnect,
     'lan_direct': lanDirect,
     'mode': mode.name,

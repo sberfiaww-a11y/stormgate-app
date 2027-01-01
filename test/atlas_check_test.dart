@@ -19,6 +19,7 @@ import 'package:stormgate/l10n/strings.dart';
 import 'package:stormgate/platform/engine.dart';
 import 'package:stormgate/state/controller.dart';
 import 'package:stormgate/ui/home_screen.dart';
+import 'package:stormgate/ui/gate.dart';
 import 'package:stormgate/ui/locations_screen.dart';
 import 'package:stormgate/ui/power_button.dart';
 import 'package:stormgate/ui/profile_screen.dart';
@@ -148,6 +149,44 @@ void main() {
       await mono.load();
     }
   });
+  testWidgets('native on has no success colour, timer or confirmed label until the selected route replies', (t) async {
+    final rig = await Rig.open(t), c = rig.b.controller, s = rig.s;
+    final result = rig.b.core.hold = Completer<void>();
+    await rig.tap(find.bySemanticsLabel(s.connect));
+    expect(c.link, LinkState.on);
+    expect(find.text(s.routeChecking), findsOneWidget);
+    expect(find.text(s.stateOn), findsNothing);
+    expect(find.byType(SessionClock), findsNothing);
+    expect(find.byType(SessionPanel), findsNothing);
+    expect(t.widget<PowerButton>(find.byType(PowerButton)).pose, same(GatePose.checking));
+    expect(find.bySemanticsLabel(s.disconnect), findsOneWidget);
+    result.complete();
+    await tick(t);
+    expect(find.text(s.stateOn), findsOneWidget);
+    expect(find.byType(SessionClock), findsOneWidget);
+    expect(t.widget<PowerButton>(find.byType(PowerButton)).pose, same(GatePose.opened));
+    await rig.close();
+  });
+
+  testWidgets('unverified route offers a real retry and retains disconnect in English', (t) async {
+    final rig = await Rig.open(t, width: 1280, lang: 'en'), s = rig.s;
+    await t.runAsync(() => rig.b.controller.configure(rig.b.controller.settings.copyWith(mode: TunnelMode.proxy)));
+    rig.b.core.knowsProfile = false;
+    await rig.tap(find.bySemanticsLabel(s.connect));
+    expect(find.text(s.routeUnverified), findsOneWidget);
+    expect(find.text(s.proxyRouteUnverifiedNote), findsOneWidget);
+    expect(find.text(s.routeUnverifiedNote), findsNothing);
+    expect(find.text(s.stateOn), findsNothing);
+    expect(find.byType(SessionClock), findsNothing);
+    expect(t.widget<PowerButton>(find.byType(PowerButton)).pose, same(GatePose.unverified));
+    rig.b.core.knowsProfile = true;
+    await rig.tap(find.bySemanticsLabel(s.retryRoute));
+    expect(rig.b.controller.routeVerified, isTrue);
+    expect(rig.b.engine.started, hasLength(1));
+    expect(find.text(s.retryRoute), findsNothing);
+    await rig.close();
+  });
+
   for (final width in [360, 390, 768, 1280, 1440]) {
     for (final theme in Brightness.values) {
       for (final scale in [1.0, 2.0]) {

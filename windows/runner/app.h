@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -63,6 +64,8 @@ class App {
   bool listening_ = false;
   // Окно на экране или вот-вот появится.
   bool awake_ = true;
-  // Соединение включено или включается: окно можно только спрятать.
   bool busy_ = false;
+  bool leaving_ = false;
+  std::optional<bool> appearance_;
+  bool toggle_enabled_ = false;
 };

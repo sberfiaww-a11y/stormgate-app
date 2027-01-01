@@ -43,6 +43,7 @@ object Tunnel {
     var plan: Plan? = null
         private set
     var labels: Map<String, String> = emptyMap()
+    var routeVerified = false
 
     /** Экран приложения, если он открыт. */
     var listener: ((Map<String, Any?>) -> Unit)? = null
@@ -57,6 +58,9 @@ object Tunnel {
     }
 
     fun set(next: Phase, plan: Plan? = null, failure: String? = null) = onMain {
+        // Never carry a former session's verified notification into a native restart.
+        labels = labels - "on"
+        routeVerified = false
         phase = next
         if (plan != null) this.plan = plan
         since = if (next == Phase.on) System.currentTimeMillis() else 0L

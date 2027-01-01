@@ -98,8 +98,20 @@ class MainActivity : FlutterActivity() {
             }
             "stop" -> TunnelService.stop(this) { result.success(null) }
             "describe" -> {
-                Tunnel.labels = LABELS.associateWith { call.argument<String>(it).orEmpty() }
-                Tunnel.rename(call.argument<String>("title").orEmpty())
+                val labels = LABELS.associateWith { call.argument<String>(it).orEmpty() }
+                // Dart may have obtained evidence before the service restarted. Only accept
+                // a status for this particular native session; the fallback claims no success.
+                val sameSession = Tunnel.phase == Phase.on &&
+                    call.argument<String>("state") == "on" &&
+                    call.argument<String>("sessionStart")?.toLongOrNull() == Tunnel.since
+                Tunnel.labels = if (sameSession) labels else labels - "on"
+                Tunnel.routeVerified = sameSession && call.argument<String>("route") == "verified"
+                if (sameSession || Tunnel.phase != Phase.on) {
+                    Tunnel.rename(call.argument<String>("title").orEmpty())
+                } else {
+                    // A late description must not relabel a newly running native plan.
+                    Tunnel.redraw?.invoke()
+                }
                 result.success(null)
             }
             "reach" -> reach(call.argument<String>("host")!!, call.argument<Int>("port")!!, call.argument<Int>("timeout")!!, result)
@@ -197,6 +209,6 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val VPN = 1
         const val NOTIFICATIONS = 2
-        val LABELS = listOf("on", "connecting", "disconnect", "channel")
+        val LABELS = listOf("on", "connecting", "stopping", "disconnect", "channel")
     }
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -161,10 +162,35 @@ void main() {
     testWidgets('срок, устройства и локация на месте', (tester) async {
       final bench = await open(tester);
       expect(find.text('Автовыбор ∞'), findsOneWidget);
-      expect(title('⚡️ Авто'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(LocationCard),
+          matching: find.byWidgetPredicate((w) => w is FlagIcon && w.group == LocationGroup.auto),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('до 02.10.2096'), findsOneWidget);
       expect(find.text('1 из 3'), findsOneWidget);
       await leave(tester, bench);
+    });
+
+    testWidgets('an expired account without a bot link offers a functional refresh rather than dead renewal', (tester) async {
+      final b = Bench();
+      final account = jsonDecode(b.vault.values['session']!) as Map<String, dynamic>;
+      account['links'] = {};
+      b.vault.values['session'] = jsonEncode(account);
+      b.server.on('/fixture-token-1', [reply('subscription_expired')]);
+      await tester.runAsync(b.boot);
+      await show(tester, HomeScreen(controller: b.controller));
+      expect(button(ru.renew), findsNothing);
+      expect(find.text(ru.refreshAccessNote), findsOneWidget);
+      final calls = b.server.asked.length;
+      await tester.ensureVisible(button(ru.refresh));
+      await tester.tap(button(ru.refresh));
+      await tester.runAsync(Bench.calm);
+      expect(b.server.asked.length, greaterThan(calls));
+      expect(b.engine.opened, isEmpty);
+      await leave(tester, b);
     });
 
     testWidgets('истёкшая подписка ведёт к продлению', (tester) async {

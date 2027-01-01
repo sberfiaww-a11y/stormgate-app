@@ -70,6 +70,9 @@ class GatePose {
 
   static const GatePose closed = GatePose(slit: 1.9);
   static const GatePose starting = GatePose(slit: 2.7, sweep: 1);
+  // A slightly wider, cold slit: the native session is up, but no route evidence yet.
+  static const GatePose checking = GatePose(open: 0.16, slit: 3.2, sweep: 0.6);
+  static const GatePose unverified = GatePose(slit: 2.7, rift: 0.55);
   static const GatePose opened = GatePose(open: 1, mint: 1);
   static const GatePose restoring = GatePose(open: 0.42, rift: 1);
   static const GatePose jammed = GatePose(slit: 1.9, fault: 1, split: 1);
@@ -81,12 +84,20 @@ class GatePose {
   static const GatePose dormant = GatePose(slit: 1.2, power: 0.55);
 
   /// Раскрывает ворота единственный случай: туннель подтверждён и выбранный маршрут отвечает.
-  factory GatePose.of(LinkState link, {bool reconnecting = false, bool problem = false}) => switch (link) {
-    LinkState.on => problem ? jammed : opened,
-    LinkState.connecting => reconnecting ? restoring : starting,
-    LinkState.off => problem ? jammed : closed,
-    LinkState.stopping => closed,
-  };
+  factory GatePose.of(LinkState link, {bool reconnecting = false, bool problem = false, bool verified = false, bool unavailable = false}) =>
+      switch (link) {
+        LinkState.on =>
+          problem
+              ? jammed
+              : verified
+              ? opened
+              : unavailable
+              ? unverified
+              : checking,
+        LinkState.connecting => reconnecting ? restoring : starting,
+        LinkState.off => problem ? jammed : closed,
+        LinkState.stopping => closed,
+      };
 
   static GatePose lerp(GatePose a, GatePose b, double t) => GatePose(
     open: _mix(a.open, b.open, t),
@@ -371,10 +382,7 @@ class GateDrawing {
         )
         ..drawRect(
           Rect.fromLTWH(0, base - 0.5, size.width, 1),
-          Paint()
-            ..color = light.day
-                ? const Color(0xFFFFFFFF).withValues(alpha: 0.5)
-                : light.edge.withValues(alpha: 0.1 + 0.1 * pose.open),
+          Paint()..color = light.day ? const Color(0xFFFFFFFF).withValues(alpha: 0.5) : light.edge.withValues(alpha: 0.1 + 0.1 * pose.open),
         );
     }
     _drawCat(canvas);
@@ -441,11 +449,7 @@ class GateDrawing {
       Color tint(double y) {
         final near = nearAt(far, y);
         return day
-            ? Color.lerp(
-                Color.lerp(light.wall, light.lit, 0.25 + 0.75 * _clamp(near * 1.5)),
-                const Color(0xFFC4D8F4),
-                _clamp(0.30 * near),
-              )!
+            ? Color.lerp(Color.lerp(light.wall, light.lit, 0.25 + 0.75 * _clamp(near * 1.5)), const Color(0xFFC4D8F4), _clamp(0.30 * near))!
             : Color.lerp(light.wall, light.lit, _clamp(near * near * 0.85 + near * 0.12))!;
       }
 
@@ -478,7 +482,8 @@ class GateDrawing {
       // Объём: тень с дальней стороны, блик на кромке, обращённой к свету. К краям широкой стены рельеф тише.
       final near = nearAt(far, high * 0.15);
       final relief = 1 - 0.4 * _step(outerWide * 0.8, outerWide * 1.8, far);
-      final depth = (day ? 0.10 + 0.20 * near : 0.20 + 0.22 * near) * relief, dark = day ? const Color(0xFF5C78A0) : const Color(0xFF000000);
+      final depth = (day ? 0.10 + 0.20 * near : 0.20 + 0.22 * near) * relief,
+          dark = day ? const Color(0xFF5C78A0) : const Color(0xFF000000);
       fill.shader = ui.Gradient.linear(
         Offset(cx - pitch / 2, 0),
         Offset(cx + pitch / 2, 0),
@@ -540,20 +545,31 @@ class GateDrawing {
         Paint()..shader = ui.Gradient.linear(Offset(0, base), Offset(0, base - high * 1.02), colors, const [0, 0.26, 0.62, 1]),
       );
       final core = light.core;
-      _spot(canvas, Offset(x, base - high * 0.08), wide * 1.05, high * 0.40, [
-        core.withValues(alpha: 0.95),
-        core.withValues(alpha: 0.45),
-        core.withValues(alpha: 0),
-      ], const [0, 0.45, 1]);
+      _spot(
+        canvas,
+        Offset(x, base - high * 0.08),
+        wide * 1.05,
+        high * 0.40,
+        [core.withValues(alpha: 0.95), core.withValues(alpha: 0.45), core.withValues(alpha: 0)],
+        const [0, 0.45, 1],
+      );
     } else {
       canvas.drawRect(area, Paint()..color = Color.lerp(light.wall, colors[3], 0.62 * power)!);
-      _spot(canvas, Offset(x, base - high * 0.10), wide * 2.1, high * 1.06, [
-        colors[0].withValues(alpha: power),
-        colors[0].withValues(alpha: 0.98 * power),
-        colors[1].withValues(alpha: 0.95 * power),
-        colors[2].withValues(alpha: 0.85 * power),
-        colors[3].withValues(alpha: 0.6 * power),
-      ], const [0, 0.36, 0.56, 0.80, 1], flood: true);
+      _spot(
+        canvas,
+        Offset(x, base - high * 0.10),
+        wide * 2.1,
+        high * 1.06,
+        [
+          colors[0].withValues(alpha: power),
+          colors[0].withValues(alpha: 0.98 * power),
+          colors[1].withValues(alpha: 0.95 * power),
+          colors[2].withValues(alpha: 0.85 * power),
+          colors[3].withValues(alpha: 0.6 * power),
+        ],
+        const [0, 0.36, 0.56, 0.80, 1],
+        flood: true,
+      );
     }
     canvas.restore();
   }
@@ -584,14 +600,21 @@ class GateDrawing {
   void _needle(Canvas canvas) {
     final slit = _slit, shown = _slitShown * pose.power;
     if (slit <= 0.02 || shown <= 0.01) return;
-    final day = light.day, x = frame.x, base = frame.base, top = frame.high * 0.92, colors = light.light, halo = day ? colors[2] : colors[1];
+    final day = light.day,
+        x = frame.x,
+        base = frame.base,
+        top = frame.high * 0.92,
+        colors = light.light,
+        halo = day ? colors[2] : colors[1];
     // Ореол: два вытянутых мягких пятна. Видимого края у них нет, поэтому игла светится, а не лежит на подложке.
     void glow(double half, double height, double alpha) => _spot(
       canvas,
       Offset(x, base),
       slit * half,
       height,
-      [for (final share in const [1.0, 0.66, 0.30, 0.09, 0.0]) halo.withValues(alpha: alpha * share * shown)],
+      [
+        for (final share in const [1.0, 0.66, 0.30, 0.09, 0.0]) halo.withValues(alpha: alpha * share * shown),
+      ],
       const [0, 0.22, 0.48, 0.74, 1],
     );
     glow(11, top * 1.04, day ? 0.24 : 0.26);
@@ -626,9 +649,7 @@ class GateDrawing {
       ..scale(scale)
       ..drawPath(_cat, Paint()..color = light.cat.withValues(alpha: alpha));
     // Кромка, обращённая к свету.
-    final shine = light.day
-        ? 0.55 * (1 - open)
-        : (0.34 * open + 0.75 * math.min(1, pose.slit * 0.5) * (1 - open)) * pose.power;
+    final shine = light.day ? 0.55 * (1 - open) : (0.34 * open + 0.75 * math.min(1, pose.slit * 0.5) * (1 - open)) * pose.power;
     if (rim && shine > 0.01) {
       final color = light.day ? light.light[2] : light.edge;
       canvas
@@ -785,7 +806,8 @@ double flowLevel(Traffic traffic) {
 }
 
 class _ScenePainter extends CustomPainter {
-  _ScenePainter(this.scene, this.frame, {required this.day}) : super(repaint: Listenable.merge([scene._turn, scene._travel, scene.widget.touch]));
+  _ScenePainter(this.scene, this.frame, {required this.day})
+    : super(repaint: Listenable.merge([scene._turn, scene._travel, scene.widget.touch]));
 
   final GateSceneState scene;
   final GateFrame frame;
@@ -796,7 +818,12 @@ class _ScenePainter extends CustomPainter {
     var pose = scene.shown;
     final touch = scene.widget.touch?.value ?? 0;
     if (touch > 0 && pose.slit > 0) pose = pose.copyWith(slit: pose.slit + touch);
-    GateDrawing(frame: frame, pose: pose, light: GateLight.of(pose, day: day), travel: scene._place).paint(canvas);
+    GateDrawing(
+      frame: frame,
+      pose: pose,
+      light: GateLight.of(pose, day: day),
+      travel: scene._place,
+    ).paint(canvas);
   }
 
   @override
@@ -829,11 +856,12 @@ class _FlowPainter extends CustomPainter {
       final gap = 0.5 * math.exp(-(far - frame.wide) / frame.wide * 0.96) * frame.pitch;
       final strength = level * (day ? 0.5 : 0.42) * _step(outerWide * 0.92, frame.wide * 1.1, far);
       if (gap < 0.3 || strength < 0.01) continue;
-      paint.shader = ui.Gradient.linear(Offset(0, frame.base), Offset(0, frame.base - y), [
-        color.withValues(alpha: strength),
-        color.withValues(alpha: strength * 0.6),
-        color.withValues(alpha: 0),
-      ], const [0, 0.5, 1]);
+      paint.shader = ui.Gradient.linear(
+        Offset(0, frame.base),
+        Offset(0, frame.base - y),
+        [color.withValues(alpha: strength), color.withValues(alpha: strength * 0.6), color.withValues(alpha: 0)],
+        const [0, 0.5, 1],
+      );
       for (final side in const [-1, 1]) {
         final at = frame.x + side * far;
         canvas.drawRect(Rect.fromLTRB(at - gap / 2, frame.base - y, at + gap / 2, frame.base), paint);

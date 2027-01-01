@@ -226,7 +226,7 @@ class Strings {
     open: 'Открыть StormGate',
     quit: 'Выход',
     channel: 'Состояние соединения',
-    trayHint: 'Приложение осталось рядом с часами. Соединение работает.',
+    trayHint: 'StormGate рядом с часами. Закрытие окна не отключает VPN. Откройте меню значка для выхода.',
     login: {
       LoginError.invalidCode: 'Код не подошёл или истёк. Получите новый в боте.',
       LoginError.tooMany: 'Слишком много попыток. Повторите через {minutes} мин.',
@@ -353,7 +353,7 @@ class Strings {
     open: 'Open StormGate',
     quit: 'Quit',
     channel: 'Connection status',
-    trayHint: 'The app is still running next to the clock. Your connection stays on.',
+    trayHint: 'StormGate stays by the clock. Closing the window does not disconnect VPN. Use the icon menu to quit.',
     login: {
       LoginError.invalidCode: 'The code is wrong or has expired. Get a new one in the bot.',
       LoginError.tooMany: 'Too many attempts. Try again in {minutes} min.',
@@ -444,6 +444,34 @@ extension ScreenCopy on Strings {
   String problemNote(NoticeCode code) => code == NoticeCode.coreFailed
       ? say('Проверьте интернет или выберите другую локацию', 'Check the internet or choose another location')
       : notices[code] ?? '';
+  String get appearanceTitle => say('Оформление', 'Appearance');
+  String get appearanceSystem => say('Система', 'System');
+  String get appearanceDay => say('Светлое', 'Light');
+  String get appearanceNight => say('Тёмное', 'Dark');
+  String get copyReport => say('Скопировать отчёт', 'Copy report');
+  String get reportCopied => say('Отчёт скопирован', 'Report copied');
+  String get reportCopyFailed => say('Не удалось скопировать. Можно сохранить файл.', 'Could not copy. You can save the report instead.');
+  String get refreshAccessNote => say('Обновите подписку, чтобы проверить статус доступа', 'Refresh the subscription to check your access');
+  String get nextMonth => say('Ближайшие 30 дней', 'The next 30 days');
+  String coveredDays(int days) =>
+      say('Доступ действует ${days.clamp(0, 30)} из ближайших 30 дней', 'Access covers ${days.clamp(0, 30)} of the next 30 days');
+  String get routeChecking => say('Проверяем маршрут', 'Checking route');
+  String get proxyRouteCheckingNote => say('Прокси запущен. Ждём ответа от локации', 'Proxy started. Waiting for the location to reply');
+  String get proxyRouteUnverifiedNote =>
+      say('Прокси запущен, но маршрут не подтверждён', 'The proxy is running, but its route is not verified');
+  String get proxyRouteSilentNote => say(
+    'Прокси запущен, но ответа нет. Выберите другую локацию.',
+    'The proxy is running, but there is no reply. Choose another location.',
+  );
+  String get routeCheckingNote => say('Туннель запущен. Ждём ответа от локации', 'Tunnel started. Waiting for the location to reply');
+  String get routeUnverified => say('Маршрут не проверен', 'Route not verified');
+  String get routeUnverifiedNote =>
+      say('Туннель запущен, но подтвердить маршрут не удалось', 'The tunnel is running, but the route could not be verified');
+  String get retryRoute => say('Проверить маршрут', 'Check route');
+  String get botNotSet => say(
+    'Ссылка на бота не задана в этой сборке. Если код уже есть, введите его выше.',
+    'This build has no bot link. If you already have a code, enter it above.',
+  );
   String get stateSilent => say('Маршрут не отвечает', 'Route not responding');
   String get sessionDetails => say('Подробности сеанса', 'Session details');
 

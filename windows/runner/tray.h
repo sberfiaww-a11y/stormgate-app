@@ -15,6 +15,8 @@ struct TrayLabels {
   std::wstring quit;
   std::wstring hint;
   bool on = false;
+  bool active = false;
+  bool toggle_enabled = false;
 };
 
 enum class TrayChoice : UINT { kNothing = 0, kOpen = 1, kToggle = 2, kQuit = 3 };
@@ -28,9 +30,10 @@ class Tray {
   ~Tray() { Remove(); }
 
   // Нажатия приходят окну window сообщением message.
-  void Add(HINSTANCE instance, HWND window, UINT message);
+  bool Add(HINSTANCE instance, HWND window, UINT message);
   // Проводник перезапустился и забыл все значки.
-  void Restore();
+  bool Restore();
+  bool Available() const { return added_; }
   void Remove();
   void Describe(const TrayLabels& labels);
   // Напоминание, что программа не закрылась.
@@ -45,4 +48,5 @@ class Tray {
   HICON on_ = nullptr;
   HICON off_ = nullptr;
   TrayLabels labels_;
+  bool added_ = false;
 };
