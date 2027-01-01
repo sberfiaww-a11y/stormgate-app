@@ -75,6 +75,7 @@ String? _accessLink(AppController controller) {
 
 /// Слово состояния и пояснение к нему. Берутся только из состояния контроллера.
 (String, String) _status(AppController controller, Strings strings) {
+  if (controller.awaitingStopAck) return (strings.stateOff, strings.stopWaiting);
   if (_shut(controller)) {
     final (title, note) = switch (controller.account!.state) {
       AccessState.paused => (strings.paused, strings.pausedNote),
@@ -117,6 +118,7 @@ PowerButton _power(
   final shut = _shut(controller), url = _accessLink(controller);
   final devices = shut && controller.account!.state == AccessState.deviceLimit && url != null;
   final label = switch (controller.link) {
+    LinkState.off when controller.awaitingStopAck => controller.canRetryStop ? strings.retry : strings.finishing,
     LinkState.off when shut && url == null => strings.refresh,
     LinkState.off when devices => strings.manageDevices,
     LinkState.off when shut && controller.account!.state == AccessState.paused => strings.support,
@@ -128,6 +130,7 @@ PowerButton _power(
     LinkState.on || LinkState.stopping => strings.disconnect,
   };
   final VoidCallback? action = switch (controller.link) {
+    LinkState.off when controller.awaitingStopAck => controller.canRetryStop ? () => unawaited(controller.disconnect()) : null,
     LinkState.stopping when controller.canRetryStop => () => unawaited(controller.disconnect()),
     LinkState.stopping => null,
     // The rendered action stays a stop if OFF arrives before the tap.

@@ -170,6 +170,8 @@ class AppController extends ChangeNotifier {
   int _loginIntent = 0;
   Future<bool>? _signingOut;
   Future<bool>? _blockingAccess;
+  int? _pendingForgetEpoch;
+  Future<void>? _forgetting;
   Future<void>? _vaultTail;
 
   bool _ownsAccount(int epoch, Uri subscription) =>
@@ -194,7 +196,10 @@ class AppController extends ChangeNotifier {
   Future<void>? _opening;
   Future<bool>? _stopping;
   bool _stopUnconfirmed = false;
-  bool get canRetryStop => link == LinkState.stopping && _stopUnconfirmed;
+  int _nativeStopAttempt = 0;
+  bool _nativeStopPending = false;
+  bool get awaitingStopAck => link == LinkState.off && _nativeStopPending;
+  bool get canRetryStop => _stopUnconfirmed && (link == LinkState.stopping || awaitingStopAck);
   Future<void>? _leaving;
   bool _quitting = false;
   bool refreshing = false;
@@ -339,7 +344,7 @@ class AppController extends ChangeNotifier {
         // ONLY our own engine and remove its dormant restoration plan.
         await engine.stop().timeout(localLimit);
         if (_gone || _quitting) return;
-        if (attachedEpoch == _accountEpoch && _session == null) await engine.forget().timeout(localLimit);
+        if (attachedEpoch == _accountEpoch && _session == null) await _forgetNative().timeout(localLimit);
       } else if (attachedSession != null && !hasAccess) {
         if (!await _stopForNoAccess().timeout(localLimit)) throw const NetworkFailure();
       } else if (attachedSession != null) {
@@ -501,6 +506,7 @@ class AppController extends ChangeNotifier {
   Future<bool> _clearAccount({bool quiet = false}) {
     if (_signingOut != null) return _signingOut!;
     final epoch = ++_accountEpoch;
+    _pendingForgetEpoch = null; // Account cleanup now owns Stop + Forget.
     _restartOwner = null;
     _restartAgain = false;
     ++_run; // Invalidate pending launches and automatic restarts before awaiting native stop.
@@ -536,7 +542,7 @@ class AppController extends ChangeNotifier {
         } else {
           if (!await disconnect()) throw const EngineException(EngineFailure.coreFailed);
         }
-        await engine.forget();
+        await _forgetNative();
         nativeClean.complete(true);
         await clearing;
         final completed = _settings.copyWith(logoutPending: false);
@@ -699,9 +705,29 @@ class AppController extends ChangeNotifier {
     return _ownsAccount(epoch, subscription);
   }
 
+  // A replacement account must join a still-running native deletion before
+  // it can start a new plan. Never schedule a deletion for a stale account.
+  Future<void> _forgetNative() =>
+      _forgetting ??= Future<void>.sync(engine.forget).whenComplete(() => _forgetting = null);
+
+  Future<bool> _finishDeniedForget(int epoch) async {
+    if (_gone || _accountEpoch != epoch || _pendingForgetEpoch != epoch) return true;
+    if (link != LinkState.off) return false;
+    try {
+      await _forgetNative();
+      if (_pendingForgetEpoch == epoch && _accountEpoch == epoch) _pendingForgetEpoch = null;
+      return true;
+    } on Exception {
+      if (!_gone && _pendingForgetEpoch == epoch && _accountEpoch == epoch) _tell(NoticeCode.notSaved, bad: true);
+      return false;
+    }
+  }
+
   Future<bool> _stopForNoAccess() => _blockingAccess ??= _blockAccess().whenComplete(() => _blockingAccess = null);
 
   Future<bool> _blockAccess() async {
+    final epoch = _accountEpoch;
+    _pendingForgetEpoch = epoch;
     ++_probeEpoch;
     _restartAgain = false;
     ++_run; // Cancel in-flight starts and automatic restarts.
@@ -713,8 +739,7 @@ class AppController extends ChangeNotifier {
       } else if (_device?.system == CoreSystem.android) {
         await engine.stop();
       }
-      await engine.forget();
-      return true;
+      return await _finishDeniedForget(epoch);
     } on Exception {
       linkProblem = NoticeCode.coreFailed;
       _phase(RoutePhase.unavailable, selected?.tag);
@@ -726,15 +751,24 @@ class AppController extends ChangeNotifier {
   // ---------------- соединение ----------------
   Future<void> toggle() async {
     if (!booted || _quitting || (link == LinkState.stopping && !canRetryStop)) return;
-    if (link == LinkState.off) {
+    if (awaitingStopAck) {
+      if (canRetryStop) await disconnect();
+    } else if (link == LinkState.off) {
       await connect();
     } else {
       await disconnect();
     }
   }
 
+  bool get _canBeginConnect => booted && !_gone && !_quitting && signedIn && link == LinkState.off &&
+      _blockingAccess == null && _stopping == null && !_nativeStopPending && _forgetting == null;
+
   Future<void> connect() async {
-    if (!booted || _quitting || link != LinkState.off || !signedIn || _blockingAccess != null) return;
+    if (!_canBeginConnect) return;
+    final owner = _accountEpoch, generation = _run;
+    if (_pendingForgetEpoch == owner) {
+      if (!await _finishDeniedForget(owner) || owner != _accountEpoch || generation != _run || !_canBeginConnect) return;
+    }
     final run = ++_run;
     _localStartRun = run;
     linkProblem = null;
@@ -829,12 +863,33 @@ class AppController extends ChangeNotifier {
 
   Future<bool> disconnect() {
     _nativeRestoreAllowed = false;
-    if (link == LinkState.off) return Future.value(true);
+    if (link == LinkState.off && !_nativeStopPending) return _stopping ?? _finishDeniedForget(_accountEpoch);
     if (_restartPending && _stopping != null) ++_run; // An explicit Stop wins over automatic restart.
     return _stopping ??= _disconnect().whenComplete(() => _stopping = null);
   }
 
+  Future<void> _requestNativeStop() async {
+    final attempt = ++_nativeStopAttempt;
+    _nativeStopPending = true;
+    try {
+      await engine.stop();
+    } finally {
+      // A timeout does not cancel native I/O. Only the newest operation may
+      // release the start barrier; a previously timed-out completion is stale.
+      if (attempt == _nativeStopAttempt) {
+        _nativeStopPending = false;
+        if (!_gone && link == LinkState.off) {
+          _stopUnconfirmed = false;
+          if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
+          _changed();
+          unawaited(_describe());
+        }
+      }
+    }
+  }
+
   Future<bool> _disconnect() async {
+    final owner = _accountEpoch;
     _run++;
     _stopUnconfirmed = false;
     if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
@@ -843,16 +898,12 @@ class AppController extends ChangeNotifier {
     _changed();
     unawaited(_describe());
     try {
-      await engine.stop().timeout(const Duration(seconds: 15));
+      await _requestNativeStop().timeout(const Duration(seconds: 15));
     } on Exception {
       // An error is not evidence of OFF (nor of a still-healthy ON).
       // A late native OFF remains authoritative. Do not start a replacement.
-      if (!_gone && link == LinkState.stopping) {
-        _stopUnconfirmed = true;
-        linkProblem = NoticeCode.stopUnconfirmed;
-        _tell(NoticeCode.stopUnconfirmed, bad: true);
-        _changed();
-        unawaited(_describe());
+      if (!_gone && (link == LinkState.stopping || awaitingStopAck)) {
+        _markStopUnconfirmed();
       } else if (!_gone && link == LinkState.off) {
         // Native cleanup may already have finished but failed to persist opt-out.
         _tell(NoticeCode.notSaved, bad: true);
@@ -862,7 +913,16 @@ class AppController extends ChangeNotifier {
     // Служба сообщит об остановке событием. Если соединение не успело начаться, события не будет.
     await Future<void>.delayed(Duration.zero);
     if (link == LinkState.stopping) _off();
-    return true;
+    return _finishDeniedForget(owner);
+  }
+
+  void _markStopUnconfirmed() {
+    if (_stopUnconfirmed) return;
+    _stopUnconfirmed = true;
+    linkProblem = NoticeCode.stopUnconfirmed;
+    _tell(NoticeCode.stopUnconfirmed, bad: true);
+    _changed();
+    unawaited(_describe());
   }
 
   void _heard(EngineEvent event) {
@@ -887,6 +947,10 @@ class AppController extends ChangeNotifier {
       case LinkState.stopping:
         link = LinkState.stopping;
         _dropCore();
+        if (event.failure != null) {
+          _markStopUnconfirmed();
+          return;
+        }
         _changed();
         unawaited(_describe());
       case LinkState.off:
@@ -1232,8 +1296,10 @@ class AppController extends ChangeNotifier {
   }
 
   void _off() {
-    _stopUnconfirmed = false;
-    if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
+    if (!_nativeStopPending) {
+      _stopUnconfirmed = false;
+      if (linkProblem == NoticeCode.stopUnconfirmed) linkProblem = null;
+    }
     _localStartRun = null;
     _patience?.cancel();
     _dropCore();
@@ -1245,6 +1311,8 @@ class AppController extends ChangeNotifier {
     reconnecting = false;
     since = null;
     activeMode = null;
+    final pending = _pendingForgetEpoch;
+    if (pending != null) unawaited(_finishDeniedForget(pending));
     _changed();
     unawaited(_describe());
   }
@@ -1390,7 +1458,8 @@ class AppController extends ChangeNotifier {
         'on': ?pending,
         if (canRetryStop && labels['stopUnknown'] != null) 'stopping': labels['stopUnknown']!,
         'retryStop': '$canRetryStop',
-        'state': link.name, // Native on must still allow disconnect while the route is pending.
+        if (awaitingStopAck && labels['stopWaiting'] != null) 'stopping': labels['stopWaiting']!,
+        'state': awaitingStopAck ? 'stopping' : link.name, // Native on must still allow disconnect while the route is pending.
         'ready': '${booted && !_quitting}',
         'signedIn': '$signedIn',
         'appearance': _settings.appearance.name,

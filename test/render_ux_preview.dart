@@ -311,6 +311,25 @@ void main() {
     });
   }
 
+  for (final wide in [false, true]) {
+    final name = wide ? 'wide-day-confirming-off' : 'phone-night-confirming-off';
+    scene(name, (tester) async {
+      final preview = await Preview.open(tester, name, size: wide ? window : const Size(390, 844), day: wide);
+      await preview.connect();
+      final c = preview.bench.controller, engine = preview.bench.engine;
+      final answer = engine.holdStop = Completer<void>();
+      await preview.run(() async {
+        unawaited(c.disconnect());
+        engine.emit(const EngineEvent(LinkState.off));
+      });
+      expect(c.awaitingStopAck, isTrue);
+      expect(find.text(Strings.of(c.language).stopWaiting), findsWidgets);
+      await preview.shot();
+      await preview.run(() async { answer.complete(); });
+      await preview.close();
+    });
+  }
+
   for (final day in [false, true]) {
     final look = day ? 'day' : 'night';
     for (final state in ['off', 'connecting', 'checking', 'unavailable', 'on', 'reconnecting', 'stopping', 'stop-unconfirmed', 'problem', 'silent']) {

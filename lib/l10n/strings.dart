@@ -445,6 +445,8 @@ extension ScreenCopy on Strings {
   String get hintReconnect => say('Соединение прервалось, пробуем снова', 'The connection dropped, trying again');
   String get error => say('Не удалось подключиться', 'Could not connect');
   String get interrupted => say('Соединение прервано', 'Connection ended');
+  String get finishing => say('Завершаем…', 'Finishing…');
+  String get stopWaiting => say('Ждём подтверждения системы', 'Waiting for the system to finish');
   String get stopUnknown => say('Нет ответа', 'No response');
   String get retry => say('Повторить', 'Try again');
 

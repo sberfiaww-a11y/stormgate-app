@@ -143,6 +143,8 @@ class FakeEngine implements VpnEngine {
   RunningTunnel? running;
   bool allowed = true;
   bool forgotten = false;
+  int forgets = 0;
+  Completer<void>? holdForget;
   int stops = 0;
   int exits = 0;
   int devices = 0;
@@ -257,7 +259,11 @@ class FakeEngine implements VpnEngine {
   Future<void> setLaunchAtLogin(bool enabled) async {}
 
   @override
-  Future<void> forget() async => forgotten = true;
+  Future<void> forget() async {
+    forgets++;
+    await holdForget?.future;
+    forgotten = true;
+  }
 
   @override
   Future<void> quit() async {
