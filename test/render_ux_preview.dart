@@ -452,7 +452,7 @@ void main() {
     await tester.tap(find.byType(LocationCard));
     await preview.settle();
     final autoName = Strings.russian.routeName(preview.route(LocationGroup.auto));
-    preview.checkFirstWord(find.text(autoName), autoName.split(' ').first);
+    preview.checkFirstWord(find.text(autoName), autoName.split('\u00a0').first);
     await preview.shot('-entry');
     final finland = find.byKey(const ValueKey('group-finland'));
     final list = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
@@ -466,7 +466,7 @@ void main() {
     await tester.tap(header.hitTestable());
     await preview.settle();
     expect(tester.widget<Pressable>(finland).expanded, isTrue);
-    final first = find.text(preview.route(LocationGroup.finland).title);
+    final first = find.text(Strings.russian.routeName(preview.route(LocationGroup.finland)));
     expect(first, findsOneWidget);
     preview.checkFirstWord(first, 'Финляндия');
     await Scrollable.ensureVisible(tester.element(first), alignment: 0.65);
@@ -544,6 +544,8 @@ void main() {
       preview.bench.engine.emit(const EngineEvent(LinkState.connecting));
       await tester.runAsync(Bench.calm);
       await tester.pump();
+      expect(find.text(Strings.russian.stateOn), findsNothing);
+      expect(find.text(Strings.russian.reconnect), findsOneWidget);
       await film('3restore', 6, 400);
       await preview.close();
     });

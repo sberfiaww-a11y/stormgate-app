@@ -649,7 +649,7 @@ class GateDrawing {
       ..scale(scale)
       ..drawPath(_cat, Paint()..color = light.cat.withValues(alpha: alpha));
     // Кромка, обращённая к свету.
-    final shine = light.day ? 0.55 * (1 - open) : (0.34 * open + 0.75 * math.min(1, pose.slit * 0.5) * (1 - open)) * pose.power;
+    final shine = light.day ? 0.55 * (1 - open) : (0.34 * open + 0.9 * (1 - open)) * pose.power;
     if (rim && shine > 0.01) {
       final color = light.day ? light.light[2] : light.edge;
       canvas
@@ -658,10 +658,10 @@ class GateDrawing {
           _cat,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 5
-            ..shader = ui.Gradient.linear(const Offset(44, 0), const Offset(120, 0), [
+            ..strokeWidth = light.day ? 5 : 7
+            ..shader = ui.Gradient.linear(const Offset(44, 0), const Offset(165, 0), [
               color.withValues(alpha: shine),
-              color.withValues(alpha: 0),
+              color.withValues(alpha: light.day ? 0 : .42 * (1 - open) * pose.power),
             ]),
         );
     }

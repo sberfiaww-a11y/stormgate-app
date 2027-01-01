@@ -32,7 +32,7 @@ void main() {
     final profiles = parsed('subscription_full').profiles!;
     expect(profiles.profiles.map((profile) => profile.tag), fullSet);
     expect(profiles.mainTag, mainGroup);
-    expect(LocationGroup.values.map((group) => group.title), ['⚡️ Авто', 'Россия ⚡️', 'Швеция ⚡️', 'Финляндия ⚡️']);
+    expect(LocationGroup.values.map((group) => group.title), ['⚡️ Авто', 'Россия ⚡️', 'Швеция', 'Финляндия']);
     expect({for (final group in LocationGroup.values) group.name: profiles.of(group).map((profile) => profile.title).toList()}, {
       'auto': ['Автовыбор ∞'],
       'russia': ['Россия · Автовыбор ∞', 'Россия · Финляндия ∞', 'Россия · Швеция ∞'],

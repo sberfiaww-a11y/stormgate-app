@@ -519,22 +519,18 @@ class _Words extends StatelessWidget {
           liveRegion: true,
           label: hint.isEmpty ? title : '$title. $hint',
           excludeSemantics: true,
-          child: AnimatedSwitcher(
-            duration: Motion.of(context, Motion.quick),
-            layoutBuilder: (current, previous) => Stack(alignment: side, children: [...previous, ?current]),
-            child: SizedBox(
-              key: ValueKey(title),
-              height: scaler.scale(size) * 1.1,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: side,
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  softWrap: false,
-                  textScaler: scaler,
-                  style: Font.hero.copyWith(fontSize: letter, letterSpacing: letter * -0.04),
-                ),
+          // The old status must never overlap the new route hint, even for one frame.
+          child: SizedBox(
+            height: scaler.scale(size) * 1.1,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: side,
+              child: Text(
+                title,
+                maxLines: 1,
+                softWrap: false,
+                textScaler: scaler,
+                style: Font.hero.copyWith(fontSize: letter, letterSpacing: letter * -0.04),
               ),
             ),
           ),
@@ -649,7 +645,9 @@ class LocationCard extends StatelessWidget {
         ],
       );
     }
-    final stacked = compactType(context), name = strings.routeName(profile);
+    final name = strings.routeName(profile);
+    // Keep the long route on its own line regardless of the current ping.
+    final stacked = compactType(context) || (!plain && MediaQuery.sizeOf(context).width < 440 && name.length > 14);
     final latency = ValueListenableBuilder<Map<String, Ping>>(
       valueListenable: controller.pings,
       builder: (context, _, _) => PingText(
@@ -698,7 +696,7 @@ class LocationCard extends StatelessWidget {
                         latency,
                       ],
                     )
-                  : _RouteName(name),
+                  : Text(name, style: Font.strong),
             ),
             if (!stacked) ...[const SizedBox(width: 10), latency],
             const SizedBox(width: 10),
@@ -708,22 +706,6 @@ class LocationCard extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Имя маршрута одной строкой. Штатные имена чуть сжимаются на самых узких экранах, длинные чужие переносятся.
-class _RouteName extends StatelessWidget {
-  const _RouteName(this.name);
-
-  final String name;
-
-  @override
-  Widget build(BuildContext context) => name.length > 30
-      ? Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: Font.strong)
-      : FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(name, maxLines: 1, style: Font.strong),
-        );
 }
 
 /// Маршрут в той же стране, который ответил на замер. Сам он не включится: решает клиент.

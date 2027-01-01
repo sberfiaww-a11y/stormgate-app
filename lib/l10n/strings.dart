@@ -396,8 +396,7 @@ extension ScreenCopy on Strings {
 
   /// Перевод есть только у восьми штатных имён сервиса. Чужие имена и метки выбора не меняются никогда.
   String routeName(ServerProfile profile) {
-    if (code == 'ru') return profile.title;
-    return const {
+    final title = code == 'ru' ? profile.title : const {
           '🇪🇺 ⚡ Автовыбор ∞': 'Automatic ∞',
           '🇷🇺 Россия · Автовыбор ∞': 'Russia · Automatic ∞',
           '🇸🇪 Швеция · Основной ∞': 'Sweden · Primary ∞',
@@ -408,6 +407,8 @@ extension ScreenCopy on Strings {
           '🇷🇺 Россия · Швеция ∞': 'Russia · Sweden ∞',
         }[profile.tag] ??
         profile.title;
+    // Only the presentation joins the symbol. The engine still selects by the original tag.
+    return title.replaceFirst(RegExp(r' ∞$'), '\u00a0∞');
   }
 
   String groupName(LocationGroup group) => code == 'ru'

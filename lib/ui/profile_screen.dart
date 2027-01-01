@@ -106,13 +106,20 @@ class AccountCard extends StatelessWidget {
                 child: Text(account.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: Font.title),
               ),
               const SizedBox(width: 12),
-              StateDot(color: tone),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  status,
-                  textAlign: TextAlign.end,
-                  style: Font.strong.copyWith(fontSize: 14.5, color: tone.onSurface(context)),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    StateDot(color: tone),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        status,
+                        textAlign: TextAlign.end,
+                        style: Font.strong.copyWith(fontSize: 14.5, color: tone.onSurface(context)),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -202,26 +209,18 @@ class _TermStrip extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             for (var i = 0; i < 30; i++)
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    right: i == 29
-                        ? 0
-                        : i % 5 == 4
-                        ? 5
-                        : 2,
-                  ),
-                  child: SizedBox(
-                    height: i % 5 == 0 ? 13 : 9,
-                    child: ColoredBox(
-                      color: i < days
-                          ? (days <= 3 ? Ice.bad : Ice.accent).onSurface(context)
-                          : Ice.dim.onSurface(context).withValues(alpha: 0.23),
-                    ),
-                  ),
+              Container(
+                width: 2.5,
+                height: i % 5 == 0 ? 17 : 12,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(2),
+                  color: i < days
+                      ? (days <= 3 ? Ice.bad : Ice.accent).onSurface(context)
+                      : Ice.dim.onSurface(context).withValues(alpha: 0.32),
                 ),
               ),
           ],

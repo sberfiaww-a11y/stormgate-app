@@ -6,8 +6,8 @@ import 'outbounds.dart';
 enum LocationGroup {
   auto('🇪🇺', '⚡️ Авто'),
   russia('🇷🇺', 'Россия ⚡️'),
-  sweden('🇸🇪', 'Швеция ⚡️'),
-  finland('🇫🇮', 'Финляндия ⚡️');
+  sweden('🇸🇪', 'Швеция'),
+  finland('🇫🇮', 'Финляндия');
 
   const LocationGroup(this.flag, this.title);
 

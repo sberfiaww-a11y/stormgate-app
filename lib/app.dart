@@ -178,20 +178,28 @@ class _EntranceState extends State<Entrance> {
       final controller = widget.controller;
       final fromStartup = _firstReadyFrame;
       _firstReadyFrame = false;
-      return AnimatedSwitcher(
-        duration: fromStartup ? Duration.zero : Motion.of(context, Motion.calm),
-        switchInCurve: Motion.ease,
-        switchOutCurve: Curves.easeIn,
-        child: !controller.booted
-            ? StartupScreen(key: const ValueKey('boot'), controller: controller)
-            : controller.signedIn && _inside
-            ? HomeScreen(key: const ValueKey('home'), controller: controller)
-            : LoginScreen(
-                key: const ValueKey('login'),
-                controller: controller,
-                strings: Strings.of(controller.language),
-                entered: controller.signedIn,
-              ),
+      // Remove the loading semantics immediately. Only the live destination fades in.
+      return TweenAnimationBuilder<double>(
+        key: ValueKey(controller.booted),
+        tween: Tween(begin: fromStartup ? .64 : 1, end: 1),
+        duration: Motion.of(context, Motion.quick),
+        curve: Motion.ease,
+        builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
+        child: AnimatedSwitcher(
+          duration: Motion.of(context, Motion.calm),
+          switchInCurve: Motion.ease,
+          switchOutCurve: Curves.easeIn,
+          child: !controller.booted
+              ? StartupScreen(key: const ValueKey('boot'), controller: controller)
+              : controller.signedIn && _inside
+              ? HomeScreen(key: const ValueKey('home'), controller: controller)
+              : LoginScreen(
+                  key: const ValueKey('login'),
+                  controller: controller,
+                  strings: Strings.of(controller.language),
+                  entered: controller.signedIn,
+                ),
+        ),
       );
     },
   );

@@ -161,7 +161,7 @@ void main() {
 
     testWidgets('срок, устройства и локация на месте', (tester) async {
       final bench = await open(tester);
-      expect(find.text('Автовыбор ∞'), findsOneWidget);
+      expect(find.text('Автовыбор\u00a0∞'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(LocationCard),
@@ -224,19 +224,19 @@ void main() {
       bench.engine.reachable.addAll({const Endpoint('se.test', 443): null, const Endpoint('se.test', 9443): null});
       await show(tester, LocationsScreen(controller: bench.controller), size: const Size(390, 1500));
       final groups = tester.widgetList<BoltText>(find.byType(BoltText)).map((widget) => widget.text).toList();
-      expect(groups, ['⚡️ Авто', 'Россия ⚡️', 'Швеция ⚡️', 'Финляндия ⚡️']);
+      expect(groups, ['⚡️ Авто', 'Россия ⚡️', 'Швеция', 'Финляндия']);
       final places = [for (final name in groups) tester.getTopLeft(title(name)).dy];
       expect(places, [...places]..sort());
       // Country accordions are intentionally collapsed; expanding each preserves all original routes.
       for (final group in LocationGroup.values.where((g) => g != LocationGroup.auto)) {
         final first = bench.controller.profiles!.of(group).first;
-        expect(find.text(first.title), findsNothing);
+        expect(find.text(ru.routeName(first)), findsNothing);
         await tester.ensureVisible(title(group.title));
         await tester.tap(title(group.title));
         await tester.pump();
       }
       for (final profile in bench.controller.profiles!.profiles) {
-        expect(find.text(profile.title), findsOneWidget, reason: profile.tag);
+        expect(find.text(profile.title.replaceAll(' ∞', '\u00a0∞')), findsOneWidget, reason: profile.tag);
       }
       await tester.runAsync(Bench.calm);
       await tester.pump();
@@ -256,7 +256,7 @@ void main() {
       await tester.pump();
       await tester.tap(title(LocationGroup.finland.title));
       await tester.pump();
-      await tester.tap(find.text('Финляндия · Резерв ∞'));
+      await tester.tap(find.text('Финляндия · Резерв\u00a0∞'));
       await tester.runAsync(Bench.calm);
       expect(bench.settings.value.selected, '🇫🇮 Финляндия · Резерв ∞');
       await leave(tester, bench);
