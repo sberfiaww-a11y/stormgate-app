@@ -288,6 +288,13 @@ class AppController extends ChangeNotifier {
       final device = await engine.device().timeout(localLimit);
       if (_gone || _quitting) return;
       _device = device;
+      if (device.stopPending) {
+        // Survive an app restart even with no account yet. Only a confirmed
+        // native stop may unlock Start or make the UI and tray report OFF.
+        _nativeRestoreAllowed = false;
+        link = LinkState.stopping;
+        _markStopUnconfirmed();
+      }
       final store = _store = _settingsStore(device.dataDir);
       _startup(BootStage.account);
       _settings = await store.load().timeout(localLimit);

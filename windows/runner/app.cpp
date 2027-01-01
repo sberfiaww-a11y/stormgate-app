@@ -354,6 +354,7 @@ void App::Answer(const Call& call, Result result) {
         {Value("id"), Value(device.id)},
         {Value("version"), Value(device.version)},
         {Value("model"), Value(device.model)},
+        {Value("stopPending"), Value(HasUnconfirmedStop() ? "true" : "false")},
     }));
   } else if (name == "link") {
     listening_ = true;

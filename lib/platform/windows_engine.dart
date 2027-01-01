@@ -70,10 +70,17 @@ class WindowsEngine implements VpnEngine {
   @override
   Future<DeviceInfo> device() async {
     final info = await _channel.invokeMapMethod<String, String>('device') ?? const {};
+    // The first runner recovery is best-effort. A remaining marker, an active
+    // helper, or an unknown status must not be presented as a clean stop.
+    if (info['stopPending'] != 'false') {
+      _stopping = true;
+      _uncertain = true;
+    }
     final base = Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
     return DeviceInfo(
       id: info['id'] ?? '',
       system: CoreSystem.windows,
+      stopPending: _uncertain,
       version: info['version'] ?? '',
       model: info['model'] ?? '',
       dataDir: '$base\\StormGateApp',

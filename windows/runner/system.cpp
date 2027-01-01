@@ -210,6 +210,15 @@ bool RecoverStoppedProxy() {
   return CoreAbsent() && LaunchHelper(nullptr, false, L"--restore-proxy", true) == "ok" && CoreAbsent();
 }
 
+bool HasUnconfirmedStop() {
+  // Probe only for our marker, never for the user's active proxy settings.
+  // Inaccessible or malformed records are not proof of successful cleanup.
+  DWORD bytes = 0;
+  const LSTATUS record = ::RegGetValueW(HKEY_CURRENT_USER, kSavedProxy, L"Ours",
+      RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, nullptr, &bytes);
+  return !Missing(record) || !CoreAbsent();
+}
+
 void RepairProxy() {
   if (!ReadText(HKEY_CURRENT_USER, kSavedProxy, L"Ours").empty()) (void)RecoverStoppedProxy();
 }

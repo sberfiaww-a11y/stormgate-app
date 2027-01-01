@@ -70,7 +70,7 @@ class RunningTunnel {
 enum EngineCommand { toggle, connect, disconnect, quit, shown, hidden }
 
 class DeviceInfo {
-  const DeviceInfo({required this.id, required this.system, required this.version, required this.model, required this.dataDir});
+  const DeviceInfo({required this.id, required this.system, required this.version, required this.model, required this.dataDir, this.stopPending = false});
 
   /// Отпечаток устройства. Исходный системный номер из него не восстановить.
   final String id;
@@ -78,6 +78,8 @@ class DeviceInfo {
   final String version;
   final String model;
   final String dataDir;
+  // A native helper or an owned proxy record still needs confirmed cleanup.
+  final bool stopPending;
 
   String get systemName => system == CoreSystem.windows ? 'Windows' : 'Android';
 

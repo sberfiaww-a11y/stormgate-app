@@ -30,6 +30,9 @@ void RepairProxy();
 // saved proxy snapshot. Never terminate a process by name or PID.
 bool RecoverStoppedProxy();
 
+// Read-only startup status. No saved settings or user proxy are modified.
+bool HasUnconfirmedStop();
+
 // Привязывает ссылки stormgate:// и запись автозапуска к этому файлу: переносную версию могли переместить.
 void RegisterApp();
 
